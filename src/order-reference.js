@@ -1,5 +1,5 @@
 function orderReference(order) {
-  return order.ticketProduct || order.id;
+  return order.id;
 }
 
 module.exports = { orderReference };

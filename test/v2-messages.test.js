@@ -2,11 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { EmbedBuilder, MessageFlags } = require('discord.js');
 const {
-  closeShopContainer,
   openShopContainer,
-  robuxFormContainer,
-  robuxAvailabilityMessage,
-  vouchLinkButton,
 } = require('../src/embeds');
 const commands = require('../src/commands');
 const {
@@ -20,6 +16,11 @@ const {
   wrapInteractionResponses,
   wrapMessageResponses,
 } = require('../src/v2-messages');
+
+test('slash command names are unique', () => {
+  const names = commands.map((command) => command.name);
+  assert.equal(new Set(names).size, names.length);
+});
 
 test('plain text and embeds are converted into colorless V2 containers', () => {
   const payload = v2Payload({
@@ -83,7 +84,7 @@ test('/order payload bypasses V2 conversion and retains standard message compone
     paymentMethod: 'Cash',
     customerId: 'buyer-1',
     supporterId: 'staff-1',
-    sourceChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
   }));
   const wrappedInteraction = {
     update: async (payload) => payload,
@@ -91,7 +92,7 @@ test('/order payload bypasses V2 conversion and retains standard message compone
   wrapInteractionResponses(wrappedInteraction);
 
   const payload = await wrappedInteraction.update(orderPayload);
-  assert.match(payload.content, /<#ticket-1>  :  <@buyer-1>/);
+  assert.match(payload.content, /<#source-1>  :  <@buyer-1>/);
   assert.match(payload.content, /Coffee．2/);
   assert.match(payload.content, /paid via __Cash__/);
   assert.match(payload.content, /status   :   __Noted__/);
@@ -118,7 +119,7 @@ test('/queue confirmation bypasses V2 conversion so it stays as a plain queued o
   assert.deepEqual(v2Payload(queuePayload), payload);
 });
 
-test('completion reminder sent to the order ticket bypasses V2 container conversion', async () => {
+test('completion reminder sent to the order source bypasses V2 container conversion', async () => {
   const reminder = new EmbedBuilder().setDescription('Warranty reminder');
   let sentPayload;
   await sendV2({
@@ -215,65 +216,6 @@ test('/tip send bypasses V2 container conversion and keeps its buyer mention', a
   assert.equal(sentPayload.components, undefined);
   assert.equal(sentPayload.flags, undefined);
   assert.deepEqual(sentPayload.allowedMentions, { parse: [], users: ['buyer-1'] });
-});
-
-test('DM vouch shortcut button is bound to its ticket instead of the public channel URL', () => {
-  const button = vouchLinkButton('guild-1', 'ticket-2').components[0].toJSON();
-  assert.equal(button.type, 2);
-  assert.equal(button.style, 1);
-  assert.equal(button.custom_id, 'vouch:shortcut:guild-1:ticket-2');
-  assert.equal(button.url, undefined);
-});
-
-test('Robux and shop announcement builders return colorless V2 containers', () => {
-  const cases = [
-    [robuxFormContainer(), /RBX FILL UP FORM/],
-  ];
-
-  for (const [builder, expectedText] of cases) {
-    const container = builder.toJSON();
-    assert.equal(container.type, 17);
-    assert.equal(container.accent_color, undefined);
-    assert.match(container.components[0].content, expectedText);
-  }
-});
-
-test('/robuxavail message matches the requested text exactly', () => {
-  assert.ok(commands.some((command) => command.name === 'robuxavail'));
-  assert.equal(robuxAvailabilityMessage(), [
-    '<@&1555603985694588940>',
-    '_ _',
-    '_ _          - ⭑𓂃       **rbx via plus   **   Ი︵𐑼',
-    '_ _ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ •',
-    '-# _ _                ` 1OO  rbx  `  ~~      ~~  ` ₱ 60  `',
-    '-# _ _                ` 2OO  rbx  `  ~~      ~~  ` ₱ 120 `',
-    '-# _ _                ` 3OO  rbx  `  ~~      ~~  ` ₱ 180 `',
-    '-# _ _                ` 4OO  rbx  `  ~~      ~~  ` ₱ 240 `',
-    '-# _ _                ` 5OO  rbx  `  ~~      ~~  ` ₱ 300 `',
-    '-# _ _                ` 1OOO rbx  `  ~~      ~~  ` ₱ 600 `',
-    '_ _',
-    '-# _ _              __viα plus !__',
-    '-# _ _              __O-1 dαy procesing time__',
-    '-# _ _              __1rbx x .60__',
-    '_ _ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ •',
-  ].join('\n'));
-});
-
-test('close-shop container has the requested notice and announcement button', () => {
-  const container = closeShopContainer().toJSON();
-  assert.equal(container.type, 17);
-  assert.match(container.components[0].content, /<@&1555603985694588940>/);
-  assert.match(container.components[0].content, /Dolce Vita is now closed/);
-  assert.match(container.components[0].content, /we're currently closed but you still can create a ticket/);
-  assert.match(container.components[0].content, /━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━/);
-  assert.match(container.components[0].content, /> we're busy\/sleeping or at school\/work/);
-  assert.match(container.components[0].content, /what happened\?/);
-  assert.match(container.components[0].content, /what can I do\?/);
-  const buttonRow = container.components[1];
-  assert.equal(buttonRow.type, 1);
-  assert.deepEqual(buttonRow.components.map(({ label, style, url }) => [label, style, url]), [
-    ['Announcement', 5, 'https://discord.com/channels/1555578509743755306/1555826478522835014'],
-  ]);
 });
 
 test('open-shop container has an Order Here link button inside the container', () => {

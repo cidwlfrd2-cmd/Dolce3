@@ -8,7 +8,6 @@ const {
   orderButtons,
   orderMessagePayload,
   orderStatusText,
-  queueEmbed,
   queueConfirmationMessage,
 } = require('../src/embeds');
 const { orderReference } = require('../src/order-reference');
@@ -138,33 +137,32 @@ test('claim returns null when there are no pending orders', () => {
   assert.equal(store.claimNext('guild-1', 'staff-1'), null);
 });
 
-test('latest order lookup is scoped to its guild, source channel, and optional ticket owner', () => {
+test('latest order lookup is scoped to its guild, source channel, and optional customer', () => {
   const store = createStore();
   const first = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'ticket-1',
+    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'source-1',
     items: 'DEKOR', paymentMethod: 'GCash', supporterId: 'supporter-1', preparedById: 'staff-1', quantity: 1,
   });
   const second = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'ticket-1',
+    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'source-1',
     items: 'BOBUX', paymentMethod: 'GCash', supporterId: 'supporter-1', preparedById: 'staff-2', quantity: 2,
   });
   const otherBuyer = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-2', sourceChannelId: 'ticket-1',
+    guildId: 'guild-1', customerId: 'buyer-2', sourceChannelId: 'source-1',
     items: 'PREMS', paymentMethod: 'GCash', supporterId: 'supporter-1', preparedById: 'staff-2', quantity: 1,
   });
 
-  assert.equal(store.getLatestOrderForSource('guild-1', 'ticket-1').id, otherBuyer.id);
-  assert.equal(store.getLatestOrderForSource('guild-1', 'ticket-1', 'buyer-1').id, second.id);
-  assert.equal(store.getLatestOrderForSource('guild-1', 'ticket-1', 'buyer-2').id, otherBuyer.id);
-  assert.equal(store.getLatestOrderForSource('guild-1', 'ticket-1', 'buyer-3'), null);
-  assert.equal(store.getLatestOrderForSource('guild-2', 'ticket-1'), null);
-  assert.equal(store.getLatestOrderForSource('guild-1', 'ticket-2'), null);
+  assert.equal(store.getLatestOrderForSource('guild-1', 'source-1').id, otherBuyer.id);
+  assert.equal(store.getLatestOrderForSource('guild-1', 'source-1', 'buyer-1').id, second.id);
+  assert.equal(store.getLatestOrderForSource('guild-1', 'source-1', 'buyer-2').id, otherBuyer.id);
+  assert.equal(store.getLatestOrderForSource('guild-1', 'source-1', 'buyer-3'), null);
+  assert.equal(store.getLatestOrderForSource('guild-2', 'source-1'), null);
+  assert.equal(store.getLatestOrderForSource('guild-1', 'source-2'), null);
 });
 
 test('queue confirmation uses the requested shared order layout', () => {
   const message = queueConfirmationMessage({
-    ticketProduct: 'DEKOR',
-    sourceChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
     customerId: 'buyer-1',
     customerUsername: 'alice',
     items: 'DEKOR',
@@ -179,7 +177,7 @@ test('queue confirmation uses the requested shared order layout', () => {
     '_ _',
     '_ _       ──────────  <:0cpink_bow:1562803659190829126>  ──────────',
     '_ _              ꒰  <:00_treat:1562793410157613156>  ꒱   **order**  __queue__   !!',
-    '_ _                 ⚬  <#ticket-1>  :  <@buyer-1>',
+    '_ _                 ⚬  <#source-1>  :  <@buyer-1>',
     '_ _                 ⚬  DEKOR．2',
     '_ _                 ⚬  paid via __GCash__',
     '_ _                 ⚬  status   :   __Noted__',
@@ -189,27 +187,7 @@ test('queue confirmation uses the requested shared order layout', () => {
   ].join('\n'));
 });
 
-test('queue list shows its title, count, ticket source, quantity, /order author, and buyer', () => {
-  const embed = queueEmbed([{
-    id: 'ORDER-1',
-    status: 'pending',
-    ticketProduct: 'DEKOR',
-    items: 'DEKOR',
-    quantity: 3,
-    customerId: 'buyer-1',
-    preparedById: 'staff-1',
-    sourceChannelId: 'ticket-1',
-  }]).toJSON();
-
-  assert.equal(embed.title, 'Dolce Vita Order Queue');
-  assert.equal(embed.description, '1 active order');
-  assert.match(embed.fields[0].name, /^#DEKOR - Waiting <#ticket-1>$/);
-  assert.match(embed.fields[0].value, /^DEKOR - quantity: 3/);
-  assert.match(embed.fields[0].value, /prepared by: <@staff-1>/);
-  assert.match(embed.fields[0].value, /Buyer: <@buyer-1>/);
-});
-
-test('ticket product is displayed as the order reference while buttons retain the UUID', () => {
+test('order reference is displayed while buttons retain the UUID', () => {
   assert.equal(orderReference({ id: 'ORDER-LEGACY' }), 'ORDER-LEGACY');
   const store = createStore();
   const order = store.addOrder({
@@ -220,10 +198,9 @@ test('ticket product is displayed as the order reference while buttons retain th
     paymentMethod: 'GCASH',
     supporterId: 'staff-1',
     quantity: 1,
-    ticketProduct: 'GAMECREDITS',
   });
 
-  assert.equal(orderReference(store.getOrder(order.id)), 'GAMECREDITS');
+  assert.equal(orderReference(store.getOrder(order.id)), order.id);
   assert.deepEqual(
     orderButtons(order).toJSON().components.map((button) => [button.custom_id, button.label]),
     [
@@ -232,7 +209,6 @@ test('ticket product is displayed as the order reference while buttons retain th
       [`order:cancel:${order.id}`, 'cancelled'],
     ],
   );
-  assert.match(queueEmbed([order]).toJSON().fields[0].name, /#GAMECREDITS/);
 });
 
 test('completed and cancelled statuses override processing in the order message', () => {
@@ -265,7 +241,6 @@ test('source-channel status labels reflect processing, complete, and cancelled t
 test('order status notification uses the requested plain-text layout', () => {
   const text = orderStatusText({
     id: 'ORDER-3',
-    ticketProduct: 'DEKOR',
     status: 'completed',
     processingStatus: 'processing',
     items: 'Coffee',
@@ -290,7 +265,6 @@ test('order status notification uses the requested plain-text layout', () => {
 test('new order message uses the requested layout and standard components', () => {
   const message = orderMessagePayload({
     id: 'ORDER-2',
-    ticketProduct: 'DEKOR',
     status: 'pending',
     processingStatus: 'not_yet',
     items: 'Coffee',
@@ -380,7 +354,7 @@ test('vouch embed omits warranty text and shows the date in Philippine time', ()
   assert.match(embed.description, /proof  :  see the attached image\./);
 });
 
-test('vouch item details retain an order-ticket quantity', () => {
+test('vouch item details retain an order quantity', () => {
   const embed = require('../src/embeds').vouchEmbed(
     { id: 'user-1' },
     'SVBOOST (x7)',
@@ -404,29 +378,27 @@ test('vouches persist and are counted only for the requested user and server', (
   assert.deepEqual(vouches.map((vouch) => vouch.items).sort(), ['Latte', 'Tea']);
 });
 
-test('only one vouch can be recorded for each ticket', () => {
+test('only one vouch can be recorded for each source', () => {
   const store = createStore();
   const firstVouch = store.addVouch({
     guildId: 'guild-1',
     userId: 'buyer-1',
     items: 'BOBUX',
-    ticketChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
   });
 
   assert.ok(firstVouch);
-  assert.equal(store.hasVouchForTicket('guild-1', 'ticket-1'), true);
-  assert.equal(store.hasVouchForTicket('guild-2', 'ticket-1'), false);
   assert.equal(store.addVouch({
     guildId: 'guild-1',
     userId: 'buyer-1',
     items: 'PREMS',
-    ticketChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
   }), null);
   assert.ok(store.addVouch({
     guildId: 'guild-1',
     userId: 'buyer-1',
     items: 'PREMS',
-    ticketChannelId: 'ticket-2',
+    sourceChannelId: 'source-2',
   }));
 });
 
@@ -467,7 +439,7 @@ test('completed orders can be marked voided once with the automatic-close reason
   const order = store.addOrder({
     guildId: 'guild-1',
     customerId: 'buyer-1',
-    sourceChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
     items: 'DEKOR',
     paymentMethod: 'GCash',
     supporterId: 'staff-1',
@@ -491,7 +463,7 @@ test('completed orders persist a unique snapshot of the customer roles for vouch
   const order = store.addOrder({
     guildId: 'guild-1',
     customerId: 'buyer-1',
-    sourceChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
     items: 'DEKOR',
     paymentMethod: 'GCash',
     supporterId: 'staff-1',
@@ -510,23 +482,23 @@ test('completed orders persist a unique snapshot of the customer roles for vouch
     guildId: 'guild-1',
     userId: 'buyer-1',
     items: 'DEKOR',
-    ticketChannelId: 'ticket-1',
+    sourceChannelId: 'source-1',
   });
   assert.equal(store.getLatestCustomerRoleSnapshot('guild-1', 'buyer-1'), null);
 });
 
-test('voided orders without an existing ticket vouch can be listed for recovery', () => {
+test('voided orders without an existing vouch can be listed for recovery', () => {
   const store = createStore();
   const eligible = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'ticket-1',
+    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'source-1',
     items: 'DEKOR', paymentMethod: 'GCash', supporterId: 'staff-1', quantity: 1,
   });
   const alreadyVouched = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'ticket-2',
+    guildId: 'guild-1', customerId: 'buyer-1', sourceChannelId: 'source-2',
     items: 'BOBUX', paymentMethod: 'GCash', supporterId: 'staff-1', quantity: 1,
   });
   const otherBuyer = store.addOrder({
-    guildId: 'guild-1', customerId: 'buyer-2', sourceChannelId: 'ticket-3',
+    guildId: 'guild-1', customerId: 'buyer-2', sourceChannelId: 'source-3',
     items: 'PREMS', paymentMethod: 'GCash', supporterId: 'staff-1', quantity: 1,
   });
   for (const order of [eligible, alreadyVouched, otherBuyer]) {
@@ -534,7 +506,7 @@ test('voided orders without an existing ticket vouch can be listed for recovery'
     store.markOrderVoided(order.id, 'No Vouch = Voided');
   }
   store.addVouch({
-    guildId: 'guild-1', userId: 'buyer-1', items: 'BOBUX', ticketChannelId: 'ticket-2',
+    guildId: 'guild-1', userId: 'buyer-1', items: 'BOBUX', sourceChannelId: 'source-2',
   });
 
   assert.deepEqual(

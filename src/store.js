@@ -59,31 +59,25 @@ class OrderStore {
     guildId,
     userId,
     items,
-    ticketChannelId,
+    sourceChannelId,
     createdAt = new Date().toISOString(),
   }) {
     const state = this.read();
     state.vouches ??= [];
-    if (ticketChannelId && state.vouches.some((vouch) => (
-      vouch.guildId === guildId && vouch.ticketChannelId === ticketChannelId
+    if (sourceChannelId && state.vouches.some((vouch) => (
+      vouch.guildId === guildId && vouch.sourceChannelId === sourceChannelId
     ))) return null;
     const vouch = {
       id: randomUUID().toUpperCase(),
       guildId,
       userId,
       items,
-      ...(ticketChannelId ? { ticketChannelId } : {}),
+      ...(sourceChannelId ? { sourceChannelId } : {}),
       createdAt,
     };
     state.vouches.push(vouch);
     this.write(state);
     return vouch;
-  }
-
-  hasVouchForTicket(guildId, ticketChannelId) {
-    return (this.read().vouches ?? []).some((vouch) => (
-      vouch.guildId === guildId && vouch.ticketChannelId === ticketChannelId
-    ));
   }
 
   listVouches(guildId, userId) {
@@ -240,11 +234,10 @@ class OrderStore {
     return stickyMessage;
   }
 
-  addOrder({ guildId, customerId, customerUsername, sourceChannelId, items, paymentMethod, supporterId, preparedById, quantity, ticketProduct }) {
+  addOrder({ guildId, customerId, customerUsername, sourceChannelId, items, paymentMethod, supporterId, preparedById, quantity }) {
     const state = this.read();
     const order = {
       id: randomUUID().toUpperCase(),
-      ...(ticketProduct ? { ticketProduct } : {}),
       guildId,
       customerId,
       ...(customerUsername ? { customerUsername } : {}),
@@ -362,16 +355,16 @@ class OrderStore {
 
   getLatestCustomerRoleSnapshot(guildId, customerId) {
     const state = this.read();
-    const vouchedTicketIds = new Set((state.vouches ?? [])
+    const vouchedSourceIds = new Set((state.vouches ?? [])
       .filter((vouch) => vouch.guildId === guildId)
-      .map((vouch) => vouch.ticketChannelId));
+      .map((vouch) => vouch.sourceChannelId));
     return (state.orders ?? [])
       .filter((order) => (
         order.guildId === guildId
         && order.customerId === customerId
         && order.status === 'completed'
         && Array.isArray(order.rolesBeforeCompletion)
-        && (!order.sourceChannelId || !vouchedTicketIds.has(order.sourceChannelId))
+        && (!order.sourceChannelId || !vouchedSourceIds.has(order.sourceChannelId))
       ))
       .sort((first, second) => (second.finishedAt ?? '').localeCompare(first.finishedAt ?? ''))
       .map((order) => order.rolesBeforeCompletion)[0] ?? null;
@@ -384,9 +377,9 @@ class OrderStore {
 
   listVoidedOrdersForVouch(guildId, userId) {
     const state = this.read();
-    const vouchedTicketIds = new Set((state.vouches ?? [])
+    const vouchedSourceIds = new Set((state.vouches ?? [])
       .filter((vouch) => vouch.guildId === guildId)
-      .map((vouch) => vouch.ticketChannelId));
+      .map((vouch) => vouch.sourceChannelId));
     return (state.orders ?? [])
       .filter((order) => (
         order.guildId === guildId
@@ -394,7 +387,7 @@ class OrderStore {
         && order.status === 'completed'
         && order.voidedAt
         && order.sourceChannelId
-        && !vouchedTicketIds.has(order.sourceChannelId)
+        && !vouchedSourceIds.has(order.sourceChannelId)
       ))
       .sort((first, second) => second.voidedAt.localeCompare(first.voidedAt));
   }

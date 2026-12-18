@@ -25,18 +25,18 @@ const SHOP_ANNOUNCEMENT_ROLE_ID = '1555603985694588940';
 
 function orderQueueText(order) {
   const status = orderStatusLabel(order);
-  const ticket = order.sourceChannelId ? `<#${order.sourceChannelId}>` : 'Unknown ticket';
+  const source = order.sourceChannelId ? `<#${order.sourceChannelId}>` : 'Unknown channel';
   const buyer = order.customerId ? `<@${order.customerId}>` : 'Unknown buyer';
-  const ticketHandler = order.supporterId ? `<@${order.supporterId}>` : 'Not assigned';
+  const handler = order.supporterId ? `<@${order.supporterId}>` : 'Not assigned';
   return [
       '_ _',
       '_ _       ──────────  <:0cpink_bow:1562803659190829126>  ──────────',
       '_ _              ꒰  <:00_treat:1562793410157613156>  ꒱   **order**  __queue__   !!',
-      `_ _                 ⚬  ${ticket}  :  ${buyer}`,
+      `_ _                 ⚬  ${source}  :  ${buyer}`,
       `_ _                 ⚬  ${order.items ?? order.item ?? 'Unknown item'}．${order.quantity ?? 1}`,
       `_ _                 ⚬  paid via __${order.paymentMethod ?? 'Not specified'}__`,
       `_ _                 ⚬  status   :   __${status}__`,
-      `_ _                  served by ${ticketHandler} <a:sweet_nom:1561070811773935797>`,
+      `_ _                  served by ${handler} <a:sweet_nom:1561070811773935797>`,
       '_ _       ──────────  <a:pinkletter:1562804355856597092>  ──────────',
       '_ _',
     ].join('\n');
@@ -56,91 +56,9 @@ function orderContainer(order) {
     .addActionRowComponents(orderButtons(order));
 }
 
-function orderTicketTermsContainer(accepted = false) {
-  return new ContainerBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent([
-      '_ _',
-      '_ _ ` 🧁 `  **dσlc𝚎 vιtα’s** __t𝚎rm σf s𝚎rvιc𝚎__  ʚଓ',
-      '_ _ αll   sweeties   bought   αre   finαl   αnd',
-      '_ _ cαnnot    be    refunded.',
-      '_ _',
-      '_ _ ─ ─ ─ ─ ─ ─ ─ ─    ⪩𓋰⪨    ─ ─ ─ ─ ─ ─ ─ ─',
-      '_ _',
-      '_ _ ⚬  0-1d proc, please no rushing of orders.',
-      '_ _ ⚬  force     refunds    are    not    accepted.',
-      '_ _ ⚬  once   order   is   being   processed,  no',
-      '_ _ cancellation   or   refund   request.',
-      '_ _',
-    ].join('\n')))
-    .addActionRowComponents(new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId('ticket:terms-agree')
-        .setLabel(accepted ? 'Terms accepted' : 'I agree to the terms')
-        .setStyle(accepted ? ButtonStyle.Secondary : ButtonStyle.Success)
-        .setDisabled(accepted),
-    ));
-}
-
-function vouchLinkButton(guildId, ticketChannelId) {
-  return new ActionRowBuilder().addComponents(new ButtonBuilder()
-    .setCustomId(`vouch:shortcut:${guildId}:${ticketChannelId}`)
-    .setLabel('Vouch now')
-    .setStyle(ButtonStyle.Primary));
-}
-
-function vouchReminderContainer(guildId, ticketChannelId) {
-  const reminder = orderCompletionReminderEmbed().toJSON();
-  return new ContainerBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(reminder.description))
-    .addActionRowComponents(vouchLinkButton(guildId, ticketChannelId));
-}
-
-function vouchFormModal(guildId, ticketChannelId) {
-  return new ModalBuilder()
-    .setCustomId(`vouch:form:${guildId}:${ticketChannelId}`)
-    .setTitle('VOUCH FORM')
-    .addLabelComponents(
-      new LabelBuilder({
-        label: 'PRODUCT',
-        component: new TextInputBuilder()
-          .setCustomId('product')
-          .setStyle(TextInputStyle.Short)
-          .setPlaceholder('DEKOR / BOBUX / SVBOWCH / PREMS / NAYTRO / GCRED1TS')
-          .setMaxLength(20)
-          .setRequired(true),
-      }),
-      new LabelBuilder({
-        label: 'QUANTITY',
-        component: new TextInputBuilder()
-          .setCustomId('quantity')
-          .setStyle(TextInputStyle.Short)
-          .setPlaceholder('1+')
-          .setMaxLength(1024)
-          .setRequired(true),
-      }),
-      new LabelBuilder({
-        label: 'FEEDBACK',
-        component: new TextInputBuilder()
-          .setCustomId('feedback')
-          .setStyle(TextInputStyle.Paragraph)
-          .setMaxLength(1024)
-          .setRequired(true),
-      }),
-      new LabelBuilder({
-        label: 'PROOF IMAGES',
-        description: 'Upload one or two proof images.',
-        component: new FileUploadBuilder()
-          .setCustomId('proofs')
-          .setMinValues(1)
-          .setMaxValues(2)
-          .setRequired(true),
-      }),
-    );
-}
-
 function orderStatusText(order) {
   const status = orderStatusLabel(order).toLowerCase();
-  const ticket = order.sourceChannelId ? `<#${order.sourceChannelId}>` : 'Unknown ticket';
+  const source = order.sourceChannelId ? `<#${order.sourceChannelId}>` : 'Unknown channel';
   return [
     '_ _',
     '### _ _    ＠<:e_cupcake:1562794346477256788>  σrder status update  ʚଓ𓏼',
@@ -149,7 +67,7 @@ function orderStatusText(order) {
     `_ _ <:purpleflower:1557500052107304981>  :  item  —  ${order.items ?? order.item ?? 'Unknown item'}`,
     `_ _ <:purpleflower:1557500052107304981>  :  quantity  —  ${order.quantity ?? 1}`,
     `_ _ <:purpleflower:1557500052107304981>  :  mop  —  ${order.paymentMethod ?? 'Not specified'}`,
-    `_ _ <:purpleflower:1557500052107304981>  :  submitted in  —  ${ticket}`,
+    `_ _ <:purpleflower:1557500052107304981>  :  submitted in  —  ${source}`,
     '_ _',
   ].join('\n');
 }
@@ -198,36 +116,6 @@ function multiplicationContainer(calculation) {
     );
 }
 
-function robuxFormContainer() {
-  return new ContainerBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent([
-      '🥞   **RBX FILL UP FORM !**',
-      '',
-      '**username:**',
-      '**display name:**',
-    ].join('\n')));
-}
-
-function robuxAvailabilityMessage() {
-  return [
-    `<@&${SHOP_ANNOUNCEMENT_ROLE_ID}>`,
-    '_ _',
-    '_ _          - ⭑𓂃       **rbx via plus   **   Ი︵𐑼',
-    '_ _ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ •',
-    '-# _ _                ` 1OO  rbx  `  ~~      ~~  ` ₱ 60  `',
-    '-# _ _                ` 2OO  rbx  `  ~~      ~~  ` ₱ 120 `',
-    '-# _ _                ` 3OO  rbx  `  ~~      ~~  ` ₱ 180 `',
-    '-# _ _                ` 4OO  rbx  `  ~~      ~~  ` ₱ 240 `',
-    '-# _ _                ` 5OO  rbx  `  ~~      ~~  ` ₱ 300 `',
-    '-# _ _                ` 1OOO rbx  `  ~~      ~~  ` ₱ 600 `',
-    '_ _',
-    '-# _ _              __viα plus !__',
-    '-# _ _              __O-1 dαy procesing time__',
-    '-# _ _              __1rbx x .60__',
-    '_ _ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ • ┈ • ୨୧ • ┈ •',
-  ].join('\n');
-}
-
 function openShopContainer() {
   return new ContainerBuilder()
     .addTextDisplayComponents(new TextDisplayBuilder().setContent([
@@ -249,43 +137,6 @@ function openShopContainer() {
         .setLabel('Order Here')
         .setStyle(ButtonStyle.Link)
         .setURL('https://discord.com/channels/1555578509743755306/1555625940111855697'),
-    ));
-}
-
-function closeShopContainer() {
-  return new ContainerBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent([
-      `<@&${SHOP_ANNOUNCEMENT_ROLE_ID}>`,
-      '',
-      ':candy:   **Dolce Vita is now closed**',
-      '',
-      'Thank you to everyone who supported Dolce Vita,',
-      'We appreciate all of you.',
-      '',
-      "we're currently closed but you still can create a ticket",
-      '',
-      'if you create a ticket while closed please wait for',
-      'Dolce Vita Staff to open the shop and assist you.',
-      '',
-      '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
-      '⟢ please keep an eye on our [Announcement](https://discord.com/channels/1555578509743755306/1555826478522835014) channel for updates on our next opening.',
-      '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
-      '',
-      '**what happened?**',
-      "> we're busy/sleeping or at school/work, and improving our services",
-      "> to serve y'all better",
-      '',
-      '**what can I do?**',
-      '→ [check the pricelist](https://discord.com/channels/1555578509743755306/1555581838544609430)',
-      '→ [check the rules](https://discord.com/channels/1555578509743755306/1556310915643867226)',
-      '→ [inquire channel](https://discord.com/channels/1555578509743755306/1555592238690598943)',
-      'thank you for patience and understanding. See you soon!!',
-    ].join('\n')))
-    .addActionRowComponents(new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setLabel('Announcement')
-        .setStyle(ButtonStyle.Link)
-        .setURL('https://discord.com/channels/1555578509743755306/1555826478522835014'),
     ));
 }
 
@@ -351,11 +202,11 @@ function paymentReminderContainer(serverIconUrl) {
 function paymentMethodContainer() {
   return new ContainerBuilder()
     .setAccentColor(0x3478c7)
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent('who handle your ticket?'))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('who should handle your payment?'))
     .addActionRowComponents(new ActionRowBuilder().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId('payment:method')
-        .setPlaceholder('who handle your ticket?')
+        .setPlaceholder('Choose a payment handler')
         .addOptions(
           { label: 'trudis', value: 'trudis' },
           { label: 'giyu', value: 'giyu' },
@@ -500,23 +351,6 @@ function orderButtons(order) {
   );
 }
 
-function queueEmbed(orders) {
-  const embed = new EmbedBuilder()
-    .setColor(0x3478c7)
-    .setTitle('Dolce Vita Order Queue')
-    .setDescription(orders.length ? `${orders.length} active order${orders.length === 1 ? '' : 's'}` : 'There are no active orders.');
-
-  for (const order of orders.slice(0, 25)) {
-    embed.addFields({
-      name: `#${orderReference(order)} - ${LABELS[order.status]} ${order.sourceChannelId ? `<#${order.sourceChannelId}>` : 'Not recorded'}`,
-      value: `${order.items ?? order.item} - quantity: ${order.quantity ?? 1}\nprepared by: ${order.preparedById ? `<@${order.preparedById}>` : 'Not recorded'}\nBuyer: <@${order.customerId}>`,
-      inline: false,
-    });
-  }
-  if (orders.length > 25) embed.setFooter({ text: 'Showing the first 25 active orders.' });
-  return embed;
-}
-
 function queueConfirmationMessage(order) {
   return orderQueueText(order);
 }
@@ -636,218 +470,10 @@ function helpEmbed(commands) {
   }
   lines.push('', '## Message shortcuts');
   lines.push('**,calc <number>*<number>** — Multiply two numbers, then automatically delete the command message.');
-  lines.push('', '## Ticket notes');
-  lines.push('Claimed tickets can be unclaimed only by the current claimant, allowing another authorized staff member to claim the ticket.');
-  lines.push('Ticket close actions require a reason, post it in the transcript, then automatically delete the ticket channel.');
-
   return new EmbedBuilder()
     .setColor(0x3478c7)
     .setTitle('Bot Commands')
     .setDescription(lines.join('\n'));
-}
-
-function ticketPanelButtons() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('ticket:order')
-      .setLabel('order')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId('ticket:report')
-      .setLabel('report')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId('ticket:others')
-      .setLabel('other')
-      .setStyle(ButtonStyle.Secondary),
-  );
-}
-
-function orderTicketModal() {
-  return new ModalBuilder()
-    .setCustomId('ticket:order-form')
-    .setTitle('order form')
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-product')
-          .setLabel('product')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(1024)
-          .setPlaceholder('dekor / bobux / svbowch / prems / naytro / gcred1ts'),
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-price')
-          .setLabel('price')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(100)
-          .setPlaceholder('e.g. ₱ 100'),
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-quantity')
-          .setLabel('quantity')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(1024)
-          .setPlaceholder('1-10000'),
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-payment-method')
-          .setLabel('payment method')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(1024)
-          .setPlaceholder('gcash / banktrans / paymaya'),
-      ),
-    );
-}
-
-function reportTicketModal() {
-  return new ModalBuilder()
-    .setCustomId('ticket:report-form')
-    .setTitle('REPORT FORM')
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-report-product')
-          .setLabel('WHAT IS THE PRODUCT YOU BOUGHT?')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(1024),
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-report-issue')
-          .setLabel('WHAT IS THE ISSUE ABOUT IT?')
-          .setStyle(TextInputStyle.Paragraph)
-          .setRequired(true)
-          .setMaxLength(1024),
-      ),
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-report-rules')
-          .setLabel('DID YOU READ THE RULES?')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(100),
-      ),
-    );
-}
-
-function othersTicketModal() {
-  return new ModalBuilder()
-    .setCustomId('ticket:others-form')
-    .setTitle('OTHER')
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-others-message')
-          .setLabel('DESCRIBE YOUR REQUEST')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(20)
-          .setPlaceholder('Type your request'),
-      ),
-    );
-}
-
-function ticketOrderText(orderForm) {
-  return [
-    '## _ _ σrd𝚎r⸺tιck𝚎t   ( <:pink_phone:1562813781996998656> )',
-    '_ _ hello! a staff member will be with',
-    '_ _ you   shortly.  please   don’t  spam',
-    '_ _ pings,   and   strictly   no   rushing.',
-    '_ _',
-    '_ _ <:sweets_candy:1561070771093119106>  —  **order  details  !**',
-    '_ _',
-    `_ _ \` product  \`  :  ${orderForm.product}`,
-    `_ _ \`  price   \`  :  ${orderForm.price}`,
-    `_ _ \` quantity \`  :  ${orderForm.quantity}`,
-    `_ _ \`   mop    \`  :  ${orderForm.paymentMethod}`,
-    '_ _',
-  ].join('\n');
-}
-
-function ticketEmbed(type, user, orderForm, reportForm, othersForm) {
-  const embed = new EmbedBuilder()
-    .setColor(0x3478c7)
-    .setTitle(`${type.toUpperCase()} TICKET`)
-    .setDescription(`Hello <@${user.id}>. A staff member will be with you shortly.`);
-
-  if (reportForm) {
-    embed.addFields(
-      { name: 'WHAT IS THE PRODUCT YOU BOUGHT?', value: reportForm.product },
-      { name: 'WHAT IS THE ISSUE ABOUT IT?', value: reportForm.issue },
-      { name: 'DID YOU READ THE RULES?', value: reportForm.readRules },
-    );
-  }
-  if (othersForm) {
-    embed.addFields({ name: 'OTHER', value: othersForm.type });
-  }
-  return embed;
-}
-
-function ticketButtons(claimed = false) {
-  const buttons = [
-    new ButtonBuilder()
-      .setCustomId('ticket:claim')
-      .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
-      .setStyle(ButtonStyle.Primary)
-      .setDisabled(claimed),
-  ];
-  if (claimed) {
-    buttons.push(new ButtonBuilder()
-      .setCustomId('ticket:unclaim')
-      .setLabel('Unclaim Ticket')
-      .setStyle(ButtonStyle.Secondary));
-  }
-  buttons.push(new ButtonBuilder()
-    .setCustomId('ticket:close')
-    .setLabel('Close Ticket')
-    .setStyle(ButtonStyle.Danger));
-  return new ActionRowBuilder().addComponents(...buttons);
-}
-
-function ticketCloseConfirmationEmbed(channel) {
-  return new EmbedBuilder()
-    .setColor(0xe6a23c)
-    .setTitle('Confirm Ticket Closure')
-    .setDescription(`Are you sure you want to close ${channel}?`);
-}
-
-function ticketCloseConfirmationButtons(confirmationId) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`ticket-close:confirm:${confirmationId}`)
-      .setLabel('Confirm Close')
-      .setStyle(ButtonStyle.Danger),
-    new ButtonBuilder()
-      .setCustomId(`ticket-close:cancel:${confirmationId}`)
-      .setLabel("No, don't close")
-      .setStyle(ButtonStyle.Secondary),
-  );
-}
-
-function ticketCloseReasonModal(confirmationId) {
-  return new ModalBuilder()
-    .setCustomId(`ticket-close-reason:${confirmationId}`)
-    .setTitle('Ticket Closure Reason')
-    .addComponents(
-      new ActionRowBuilder().addComponents(
-        new TextInputBuilder()
-          .setCustomId('ticket-close-reason')
-          .setLabel('Why are you closing this ticket?')
-          .setStyle(TextInputStyle.Paragraph)
-          .setRequired(true)
-          .setMaxLength(1000)
-          .setPlaceholder('Enter the reason for closing this ticket'),
-      ),
-    );
 }
 
 function dmsOrderFormModal(formId, startItemNumber = 1, product) {
@@ -927,28 +553,6 @@ function dmsOrderFormButtons(formId, nextItemNumber, product) {
   return new ActionRowBuilder().addComponents(...buttons);
 }
 
-function ticketTranscriptEmbed({
-  channelId,
-  createdAt,
-  ownerId,
-  closedById,
-  claimedById,
-  reason = 'done',
-}) {
-  return new EmbedBuilder()
-    .setColor(0x3478c7)
-    .setTitle('Ticket Closed')
-    .addFields(
-      { name: '🔢 Ticket ID', value: channelId, inline: true },
-      { name: '✅ Opened By', value: `<@${ownerId}>`, inline: true },
-      { name: '🔒 Closed By', value: `<@${closedById}>`, inline: true },
-      { name: '🕒 Open Time', value: `<t:${Math.floor(createdAt.getTime() / 1000)}:f>`, inline: true },
-      { name: '🟣 Claimed By', value: claimedById ? `<@${claimedById}>` : 'Unclaimed', inline: true },
-      { name: '❔ Reason', value: reason, inline: true },
-    )
-    .setTimestamp();
-}
-
 module.exports = {
   orderButtons,
   orderContainer,
@@ -958,10 +562,7 @@ module.exports = {
   tipMessage,
   orderCompletionReminderEmbed,
   multiplicationContainer,
-  robuxFormContainer,
-  robuxAvailabilityMessage,
   openShopContainer,
-  closeShopContainer,
   giveawayContainer,
   paymentReminderContainer,
   paymentMethodContainer,
@@ -969,28 +570,12 @@ module.exports = {
   vouchEmbed,
   warrantyActivatedContainer,
   paymentDetailsEmbed,
-  orderTicketTermsContainer,
-  vouchLinkButton,
-  vouchReminderContainer,
-  vouchFormModal,
   vouchPreviewButtons,
-  orderTicketModal,
-  othersTicketModal,
   helpEmbed,
-  queueEmbed,
   queueConfirmationMessage,
   SHOP_ANNOUNCEMENT_ROLE_ID,
   dmsOrderMessage,
   dmsOrderProductButtons,
   dmsOrderFormModal,
   dmsOrderFormButtons,
-  reportTicketModal,
-  ticketButtons,
-  ticketCloseConfirmationEmbed,
-  ticketCloseConfirmationButtons,
-  ticketCloseReasonModal,
-  ticketOrderText,
-  ticketEmbed,
-  ticketPanelButtons,
-  ticketTranscriptEmbed,
 };

@@ -20,32 +20,42 @@ if (missing.length > 0) {
 }
 
 const rest = new REST({ version: '10' }).setToken(DISCORD_TOKEN);
-const names = new Set();
-const uniqueCommands = commands.filter((command) => {
-  if (names.has(command.name)) return false;
-  names.add(command.name);
-  return true;
-});
+
+function assertUniqueNames(entries, scope) {
+  const names = new Set();
+  for (const entry of entries ?? []) {
+    if (names.has(entry.name)) {
+      throw new Error(`Duplicate slash command name "${scope}${entry.name}".`);
+    }
+    names.add(entry.name);
+  }
+}
+
+assertUniqueNames(commands, '/');
+for (const command of commands) {
+  assertUniqueNames(command.options, `/${command.name} option or subcommand: `);
+  for (const subcommand of command.options ?? []) {
+    if (subcommand.type === 1) {
+      assertUniqueNames(subcommand.options, `/${command.name} ${subcommand.name} option: `);
+    }
+  }
+}
 
 async function deployCommands() {
   if (DISCORD_GUILD_ID) {
     await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: [] });
     await rest.put(
       Routes.applicationGuildCommands(DISCORD_CLIENT_ID, DISCORD_GUILD_ID),
-      { body: [] },
-    );
-    await rest.put(
-      Routes.applicationGuildCommands(DISCORD_CLIENT_ID, DISCORD_GUILD_ID),
-      { body: uniqueCommands },
+      { body: commands },
     );
   } else {
-    await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: uniqueCommands });
+    await rest.put(Routes.applicationCommands(DISCORD_CLIENT_ID), { body: commands });
   }
 }
 
 deployCommands()
   .then(() => console.log(
-    `Registered ${uniqueCommands.length} commands ${DISCORD_GUILD_ID ? 'in the development server only' : 'globally'}.`,
+    `Registered ${commands.length} unique commands ${DISCORD_GUILD_ID ? 'in the development server only' : 'globally'}.`,
   ))
   .catch((error) => {
     console.error('Could not register slash commands:', error);

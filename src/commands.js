@@ -32,14 +32,6 @@ module.exports = [
         .setRequired(true)
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
     .addSubcommand((subcommand) => subcommand
-      .setName('ticket_transcript')
-      .setDescription('Choose where closed ticket transcripts are posted.')
-      .addChannelOption((option) => option
-        .setName('channel')
-        .setDescription('Channel for closed ticket transcripts')
-        .setRequired(true)
-        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
-    .addSubcommand((subcommand) => subcommand
       .setName('voided')
       .setDescription('Choose where warranty-void notices are posted.')
       .addChannelOption((option) => option
@@ -49,7 +41,7 @@ module.exports = [
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
     .addSubcommand((subcommand) => subcommand
       .setName('voidvouch')
-      .setDescription('Choose where customers can vouch after a ticket was voided and closed.')
+      .setDescription('Choose where customers can submit voided-order vouches.')
       .addChannelOption((option) => option
         .setName('channel')
         .setDescription('Channel where voided customers can submit their vouch')
@@ -61,13 +53,6 @@ module.exports = [
       .addRoleOption((option) => option
         .setName('role')
         .setDescription('Role assigned on completion and removed after a vouch within 12 hours')
-        .setRequired(true)))
-    .addSubcommand((subcommand) => subcommand
-      .setName('psm')
-      .setDescription('Choose who can view other tickets.')
-      .addRoleOption((option) => option
-        .setName('role')
-        .setDescription('Role allowed to view other tickets')
         .setRequired(true))),
   new SlashCommandBuilder()
     .setName('tip')
@@ -82,7 +67,7 @@ module.exports = [
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
     .addSubcommand((subcommand) => subcommand
       .setName('send')
-      .setDescription('Send a tip thank-you message from this ticket.')
+      .setDescription('Send a tip thank-you message.')
       .addNumberOption((option) => option
         .setName('amount')
         .setDescription('Tip amount in Philippine pesos')
@@ -90,18 +75,18 @@ module.exports = [
         .setMinValue(0.01))),
   new SlashCommandBuilder()
     .setName('setowner')
-    .setDescription('Choose the role allowed to manage orders and close tickets.')
+    .setDescription('Choose the role allowed to manage orders.')
     .addRoleOption((option) => option
       .setName('role')
-      .setDescription('Role allowed to process, complete, cancel orders, and close tickets')
+      .setDescription('Role allowed to process, complete, and cancel orders')
       .setRequired(true)),
   new SlashCommandBuilder()
     .setName('setadmin')
-    .setDescription('Choose the role allowed to use order commands and close tickets.')
+    .setDescription('Choose the role allowed to use order commands.')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addRoleOption((option) => option
       .setName('role')
-      .setDescription('Role allowed to submit, claim orders, and close tickets')
+      .setDescription('Role allowed to submit and claim orders')
       .setRequired(true)),
   new SlashCommandBuilder()
     .setName('setorder')
@@ -145,24 +130,13 @@ module.exports = [
       .setMinValue(1)),
   new SlashCommandBuilder()
     .setName('payment')
-    .setDescription('Send the payment reminder in this ticket.'),
+    .setDescription('Send the payment reminder.'),
   new SlashCommandBuilder()
     .setName('queue')
-    .setDescription("Post the active ticket owner's order confirmation."),
-  new SlashCommandBuilder()
-    .setName('queuelist')
-    .setDescription('Display active orders in the order they were submitted.'),
+    .setDescription('Post the latest order confirmation.'),
   new SlashCommandBuilder()
     .setName('claim')
     .setDescription('Claim the next waiting order.'),
-  new SlashCommandBuilder()
-    .setName('solving')
-    .setDescription('Calculate an expression using +, -, *, and parentheses.')
-    .addStringOption((option) => option
-      .setName('expression')
-      .setDescription('Arithmetic expression, such as 159+(83*3)')
-      .setRequired(true)
-      .setMaxLength(256)),
   new SlashCommandBuilder()
     .setName('message')
     .setDescription('Post a message as the bot.')
@@ -179,17 +153,8 @@ module.exports = [
       .setName('image')
       .setDescription('Optional image to attach')),
   new SlashCommandBuilder()
-    .setName('robuxform')
-    .setDescription('Post the Robux fill-up form.'),
-  new SlashCommandBuilder()
-    .setName('robuxavail')
-    .setDescription('Post the Robux Via Plus availability and prices.'),
-  new SlashCommandBuilder()
     .setName('openshop')
     .setDescription('Post the shop-open announcement.'),
-  new SlashCommandBuilder()
-    .setName('closeshop')
-    .setDescription('Post the shop-closed announcement.'),
   new SlashCommandBuilder()
     .setName('dmsuser')
     .setDescription('Send a private message to a user.')
@@ -211,7 +176,7 @@ module.exports = [
       .setRequired(true)),
   new SlashCommandBuilder()
     .setName('vouch')
-    .setDescription('Leave a vouch from your active order ticket (ticket owner only).')
+    .setDescription('Leave a public vouch.')
     .addStringOption((option) => option
       .setName('items')
       .setDescription('Items being vouched for')
@@ -229,12 +194,6 @@ module.exports = [
     .addAttachmentOption((option) => option
       .setName('proof2')
       .setDescription('Second proof image')),
-  new SlashCommandBuilder()
-    .setName('checkvouch')
-    .setDescription('Check a user vouch history.')
-    .addUserOption((option) => option
-      .setName('user')
-      .setDescription('User to check; defaults to you')),
   new SlashCommandBuilder()
     .setName('giveaway')
     .setDescription('Manage server giveaways.')
@@ -326,30 +285,4 @@ module.exports = [
         .setName('channel')
         .setDescription('Channel to clear; defaults to this channel')
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))),
-  new SlashCommandBuilder()
-    .setName('ticketsetup')
-    .setDescription('Post the ticket panel in this channel.')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addRoleOption((option) => option
-      .setName('staff_role')
-      .setDescription('Optional role that can view tickets; /setadmin or /setowner roles manage them')),
-  new SlashCommandBuilder()
-    .setName('ticket')
-    .setDescription('Configure ticket panels.')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addSubcommand((subcommand) => subcommand
-      .setName('setup')
-      .setDescription('Post the ticket panel in this channel.')
-      .addRoleOption((option) => option
-        .setName('staff_role')
-        .setDescription('Optional role that can view tickets; /setadmin or /setowner roles manage them'))),
-  new SlashCommandBuilder()
-    .setName('setupticketcategory')
-    .setDescription('Choose the category for new ticket channels.')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addStringOption((option) => option
-      .setName('category_id')
-      .setDescription('ID of the category where new tickets will be created')
-      .setRequired(true)
-      .setMaxLength(20)),
 ].map((command) => command.toJSON());

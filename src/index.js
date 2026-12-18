@@ -31,17 +31,9 @@ const {
   warrantyActivatedContainer,
   vouchPreviewButtons,
   voidedOrderMessage,
-  orderTicketTermsContainer,
-  vouchReminderContainer,
-  vouchFormModal,
-  robuxFormContainer,
   openShopContainer,
-  closeShopContainer,
   giveawayContainer,
-  orderTicketModal,
-  othersTicketModal,
   helpEmbed,
-  queueEmbed,
   queueConfirmationMessage,
   tipMessage,
   SHOP_ANNOUNCEMENT_ROLE_ID,
@@ -49,47 +41,9 @@ const {
   dmsOrderProductButtons,
   dmsOrderFormModal,
   dmsOrderFormButtons,
-  robuxAvailabilityMessage,
-  reportTicketModal,
-  ticketButtons,
-  ticketOrderText,
-  ticketCloseConfirmationEmbed,
-  ticketCloseConfirmationButtons,
-  ticketCloseReasonModal,
-  ticketEmbed,
-  ticketPanelButtons,
-  ticketTranscriptEmbed,
 } = require('./embeds');
 const { createProofCollage } = require('./vouch-proofs');
-const { ticketTranscriptText, ticketTranscriptAttachment } = require('./ticket-transcript');
-const { ticketChannelName, completedTicketChannelName } = require('./ticket-names');
-const {
-  ticketOwnerId,
-  isOrderTicket,
-  ticketType,
-  ticketChannelTopic,
-  ticketTermsRequired,
-  ticketTermsAccepted,
-  ticketCustomerId,
-  ticketProduct,
-  ticketQuantity,
-} = require('./ticket-context');
 const { orderReference } = require('./order-reference');
-const { findActiveTicket, withTicketCreationLock, ticketTypeAllowsMultipleActiveTickets } = require('./ticket-creation');
-const {
-  ticketAccessRoleIds,
-  ticketManagerRoleIds,
-  hasTicketManagerRole,
-  hasVoidedRole,
-  ticketManagerMentionPayload,
-  ticketOwnerPermissionOverwrite,
-  ticketAccessRolePermissionOverwrite,
-} = require('./ticket-permissions');
-const { parseTicketMessageCommand } = require('./ticket-message-commands');
-const { parseOrderTicketForm } = require('./order-ticket-form');
-const { parseOrderVouchForm } = require('./order-vouch-form');
-const { isOrderVouchable } = require('./order-vouch-eligibility');
-const { parseOthersTicketForm } = require('./others-ticket-form');
 const { parseDmsOrderForm, parseDmsPremsForm } = require('./dms-order-form');
 const { calculateExpression } = require('./multiplication');
 const { replyThenDeleteCommand } = require('./message-command-actions');
@@ -126,16 +80,10 @@ const client = new Client({
   ],
 });
 const stickyRefreshes = new Map();
-const ticketClaimLocks = new Map();
 const scheduledVoidChecks = new Map();
 const VOID_NOTIFICATION_RETRY_MS = 5 * 60 * 1000;
 const scheduledOrderExpirations = new Map();
 const scheduledGiveawayEnds = new Map();
-const pendingTicketClosures = new Map();
-const pendingVouchesByTicket = new Map();
-const TICKET_CLOSE_CONFIRMATION_DURATION_MS = 5 * 60 * 1000;
-const pendingVouchPreviews = new Map();
-const VOUCH_PREVIEW_DURATION_MS = 15 * 60 * 1000;
 const pendingDmsOrderForms = new Map();
 const DMS_ORDER_FORM_DURATION_MS = 15 * 60 * 1000;
 
@@ -180,183 +128,6 @@ async function restoreConfiguredVoiceChannels() {
       console.error(`Could not restore voice connection in guild ${guildId}:`, error);
     }
   }
-}
-
-function discardVouchPreview(previewId) {
-  const preview = pendingVouchPreviews.get(previewId);
-  if (!preview) return;
-  clearTimeout(preview.timeoutId);
-  pendingVouchPreviews.delete(previewId);
-  if (pendingVouchesByTicket.get(preview.ticketKey) === previewId) {
-    pendingVouchesByTicket.delete(preview.ticketKey);
-  }
-}
-
-async function getEligibleVouchTicket(guildId, ticketChannelId, userId) {
-  if (!guildId || !ticketChannelId || !userId) return null;
-  let channel;
-  try {
-    channel = await client.channels.fetch(ticketChannelId);
-  } catch (error) {
-    if (error.code === 10003 || error.status === 404) return null;
-    throw error;
-  }
-  if (!channel
-    || channel.guildId !== guildId
-    || !channel.isTextBased()
-    || !/(?:^|;)ticket-type:order(?:;|$)/.test(channel.topic ?? '')
-    || ticketOwnerId(channel) !== userId) {
-    return null;
-  }
-  const order = store.getLatestOrderForSource(guildId, channel.id, userId);
-  if (!isOrderVouchable(order)
-    || store.hasVouchForTicket(guildId, channel.id)) {
-    return null;
-  }
-  return { channel, order };
-}
-
-async function getEligibleVoidedVouchOrder(guildId, userId, ticketChannelId) {
-  return store.listVoidedOrdersForVouch(guildId, userId)
-    .find((order) => !ticketChannelId || order.sourceChannelId === ticketChannelId) ?? null;
-}
-
-async function prepareVouchPreview(interaction, {
-  guildId,
-  submittedItems,
-  quantity = null,
-  feedback,
-  proofs,
-  ticketChannel,
-  voidedRecovery = false,
-}) {
-  const settings = store.getSettings(guildId);
-  if (!settings?.vouchChannelId) {
-    return interaction.reply({
-      content: 'The vouch channel has not been set. Ask an administrator to run `/set vouch channel:#channel`.',
-      ephemeral: true,
-    });
-  }
-  if (!submittedItems || !feedback) {
-    return interaction.reply({ content: 'Items and feedback cannot be blank.', ephemeral: true });
-  }
-  if (proofs.length < 1) {
-    return interaction.reply({ content: 'Please attach at least one proof image.', ephemeral: true });
-  }
-  const invalidProof = proofs.find((attachment) => (
-    !attachment.contentType?.startsWith('image/')
-    && !/\.(avif|bmp|gif|jpe?g|png|webp)$/i.test(attachment.name ?? '')
-  ));
-  if (invalidProof) {
-    return interaction.reply({ content: 'Proof uploads must be image files.', ephemeral: true });
-  }
-
-  const ticketChannelId = ticketChannel.id;
-  const ticketKey = `${guildId}:${ticketChannelId}`;
-  if (store.hasVouchForTicket(guildId, ticketChannelId)
-    || pendingVouchesByTicket.has(ticketKey)) {
-    return interaction.reply({
-      content: 'This ticket already has a vouch submitted or waiting for confirmation.',
-      ephemeral: true,
-    });
-  }
-  const previewId = randomUUID();
-  const timeoutId = setTimeout(() => discardVouchPreview(previewId), VOUCH_PREVIEW_DURATION_MS);
-  timeoutId.unref();
-  pendingVouchesByTicket.set(ticketKey, previewId);
-  let previewStored = false;
-  try {
-    await interaction.deferReply({ ephemeral: true });
-    const channel = await client.channels.fetch(settings.vouchChannelId);
-    if (!channel
-      || channel.guildId !== guildId
-      || !channel.isTextBased()
-      || typeof channel.send !== 'function') {
-      throw new Error(`Vouch channel ${settings.vouchChannelId} is unavailable or not a sendable server text channel.`);
-    }
-    let proofCollage;
-    try {
-      const imageBuffers = [];
-      for (const proof of proofs) {
-        const response = await fetch(proof.url, { signal: AbortSignal.timeout(15000) });
-        if (!response.ok) throw new Error(`Proof download returned HTTP ${response.status}.`);
-        imageBuffers.push(Buffer.from(await response.arrayBuffer()));
-      }
-      proofCollage = await createProofCollage(imageBuffers);
-    } catch (error) {
-      console.error('Could not create vouch proof collage:', error);
-      clearTimeout(timeoutId);
-      pendingVouchesByTicket.delete(ticketKey);
-      return interaction.editReply('Could not process the proof images. Please try valid, smaller image files.');
-    }
-    const items = quantity === null ? submittedItems : `${submittedItems} (x${quantity})`;
-    const vouchedAt = new Date();
-    const embed = vouchEmbed(interaction.user, items, feedback, vouchedAt);
-    embed.setImage('attachment://vouch-proofs.png');
-    pendingVouchPreviews.set(previewId, {
-      guildId,
-      userId: interaction.user.id,
-      channelId: channel.id,
-      ticketChannelId,
-      ticketKey,
-      items,
-      vouchedAt,
-      voidedRecovery,
-      warrantyDmUserId: interaction.user.id,
-      embed,
-      proofCollage,
-      timeoutId,
-    });
-    previewStored = true;
-    return interaction.editReply({
-      content: 'Preview your vouch below. Confirm to post it, or cancel to leave the ticket vouchable.',
-      embeds: [embed],
-      components: [vouchPreviewButtons(previewId)],
-      files: [{ attachment: proofCollage, name: 'vouch-proofs.png' }],
-      allowedMentions: { parse: [] },
-    });
-  } catch (error) {
-    if (!previewStored) {
-      clearTimeout(timeoutId);
-      pendingVouchesByTicket.delete(ticketKey);
-    }
-    throw error;
-  }
-}
-
-async function handleVouchFormSubmit(interaction) {
-  const [, , guildId, ticketChannelId] = interaction.customId.split(':');
-  const ticket = await getEligibleVouchTicket(guildId, ticketChannelId, interaction.user.id);
-  if (!ticket) {
-    return interaction.reply({
-      content: 'This vouch form is only available to the owner of its active, completed order ticket, and each ticket can be vouched once.',
-      ephemeral: true,
-    });
-  }
-  const form = parseOrderVouchForm({
-    product: interaction.fields.getTextInputValue('product'),
-    quantity: interaction.fields.getTextInputValue('quantity'),
-    feedback: interaction.fields.getTextInputValue('feedback'),
-  });
-  if (form.error) {
-    return interaction.reply({ content: form.error, ephemeral: true });
-  }
-  const ticketKey = `${guildId}:${ticket.channel.id}`;
-  if (pendingVouchesByTicket.has(ticketKey)) {
-    return interaction.reply({
-      content: 'A vouch for this ticket is already waiting for confirmation.',
-      ephemeral: true,
-    });
-  }
-  const proofs = [...interaction.fields.getUploadedFiles('proofs', true).values()];
-  return prepareVouchPreview(interaction, {
-    guildId,
-    submittedItems: form.value.product,
-    quantity: Number(form.value.quantity) === 1 ? null : Number(form.value.quantity),
-    feedback: form.value.feedback,
-    proofs,
-    ticketChannel: ticket.channel,
-  });
 }
 
 async function handleDmsOrderFormSubmit(interaction) {
@@ -471,233 +242,6 @@ async function handleDmsOrderFormButton(interaction) {
   }
 }
 
-async function handleVouchPreviewButton(interaction) {
-  const [, action, previewId] = interaction.customId.split(':');
-  const preview = pendingVouchPreviews.get(previewId);
-  if (!preview
-    || (interaction.guildId && preview.guildId !== interaction.guildId)
-    || preview.userId !== interaction.user.id) {
-    return interaction.reply({
-      content: 'This vouch preview is no longer available. Start a new vouch with `/vouch` or the DM “Vouch now” button.',
-      ephemeral: true,
-    });
-  }
-  if (preview.processing) {
-    return interaction.reply({ content: 'Your vouch is already being posted.', ephemeral: true });
-  }
-  if (action === 'change') {
-    discardVouchPreview(previewId);
-    return interaction.update({
-      content: 'Vouch cancelled. Click “Vouch now” to open a new form.',
-      embeds: [],
-      components: [],
-      attachments: [],
-    });
-  }
-  if (action !== 'confirm') {
-    return interaction.reply({ content: 'This vouch action is not valid.', ephemeral: true });
-  }
-
-  preview.processing = true;
-  await interaction.deferUpdate();
-  try {
-    const eligibleOrder = preview.voidedRecovery
-      ? await getEligibleVoidedVouchOrder(
-        preview.guildId,
-        preview.userId,
-        preview.ticketChannelId,
-      )
-      : await getEligibleVouchTicket(
-        preview.guildId,
-        preview.ticketChannelId,
-        preview.userId,
-      );
-    if (!eligibleOrder || pendingVouchesByTicket.get(preview.ticketKey) !== previewId) {
-      discardVouchPreview(previewId);
-      return interaction.editReply({
-        content: 'This ticket is no longer eligible for a vouch, or a vouch was already submitted.',
-        embeds: [],
-        components: [],
-        attachments: [],
-      });
-    }
-    const orderToRestore = preview.voidedRecovery ? eligibleOrder : eligibleOrder.order;
-    const channel = await client.channels.fetch(preview.channelId);
-    if (!channel
-      || channel.guildId !== preview.guildId
-      || !channel.isTextBased()
-      || typeof channel.send !== 'function') {
-      throw new Error(`Vouch channel ${preview.channelId} is unavailable or not a sendable server text channel.`);
-    }
-    await sendV2(channel, {
-      embeds: [preview.embed],
-      files: [{ attachment: preview.proofCollage, name: 'vouch-proofs.png' }],
-      allowedMentions: { parse: [] },
-    });
-    const recordedVouch = store.addVouch({
-      guildId: preview.guildId,
-      userId: preview.userId,
-      items: preview.items,
-      ticketChannelId: preview.ticketChannelId,
-      createdAt: preview.vouchedAt.toISOString(),
-    });
-    if (!recordedVouch) {
-      throw new Error(`Vouch already exists for ticket ${preview.ticketChannelId}.`);
-    }
-    if (preview.voidedRecovery) {
-      await restoreVoidedOrderCustomerRoles(orderToRestore);
-    } else {
-      await updateVoidedRole(preview.guildId, preview.userId, false);
-      await restoreOrderCustomerRoles(orderToRestore);
-    }
-    let ownerDmSent = false;
-    if (preview.warrantyDmUserId) {
-      try {
-        const owner = await client.users.fetch(preview.warrantyDmUserId);
-        await sendV2(owner, {
-          components: [warrantyActivatedContainer(owner, preview.items, preview.vouchedAt)],
-          files: [{ attachment: preview.proofCollage, name: 'vouch-proofs.png' }],
-          allowedMentions: { parse: [] },
-        });
-        ownerDmSent = true;
-      } catch (error) {
-        console.error(`Could not DM vouch ${preview.items} to user ${preview.warrantyDmUserId}:`, error);
-      }
-    }
-    discardVouchPreview(previewId);
-    if (preview.ticketChannelId && !preview.voidedRecovery) {
-      try {
-        const ticketChannel = await client.channels.fetch(preview.ticketChannelId);
-        if (ticketChannel && ticketChannel.guildId === preview.guildId
-          && ticketOwnerId(ticketChannel) === preview.userId) {
-          return await closeTicketChannel(interaction, ticketChannel, preview.userId, 'Vouch submitted');
-        }
-      } catch (error) {
-        console.error(`Could not automatically close ticket ${preview.ticketChannelId} after vouch:`, error);
-        return interaction.editReply({
-          content: 'Your vouch was posted, but I could not automatically close the ticket. Please close it manually or contact staff.',
-          embeds: [],
-          components: [],
-          attachments: [],
-        });
-      }
-    }
-    await interaction.editReply({
-      content: `Your vouch was posted in ${channel}.`
-        + (preview.warrantyDmUserId
-          ? ownerDmSent
-            ? ' A copy was also sent to you by DM.'
-            : ' I could not send you a DM copy; please check your DM settings.'
-          : ''),
-      embeds: [],
-      components: [],
-      attachments: [],
-    });
-  } catch (error) {
-    preview.processing = false;
-    throw error;
-  }
-}
-
-function discardTicketClosure(confirmationId) {
-  const confirmation = pendingTicketClosures.get(confirmationId);
-  if (!confirmation) return;
-  clearTimeout(confirmation.timeoutId);
-  pendingTicketClosures.delete(confirmationId);
-}
-
-async function handleTicketCloseConfirmation(interaction) {
-  const [, action, confirmationId] = interaction.customId.split(':');
-  const confirmation = pendingTicketClosures.get(confirmationId);
-  if (!confirmation
-    || confirmation.guildId !== interaction.guildId
-    || confirmation.userId !== interaction.user.id
-    || confirmation.channelId !== interaction.channelId) {
-    return interaction.reply({
-      content: 'This ticket-close confirmation is no longer available. Please try again.',
-      ephemeral: true,
-    });
-  }
-  if (action === 'cancel') {
-    discardTicketClosure(confirmationId);
-    return interaction.update({
-      content: 'Ticket closure cancelled. The ticket remains open.',
-      embeds: [],
-      components: [],
-    });
-  }
-  if (action !== 'confirm') {
-    return interaction.reply({ content: 'This ticket action is not valid.', ephemeral: true });
-  }
-
-  const channel = interaction.channel;
-  const ownerId = ticketOwnerId(channel);
-  if (!channel || !ownerId || ownerId !== confirmation.ownerId) {
-    discardTicketClosure(confirmationId);
-    return interaction.update({
-      content: 'This ticket is no longer active.',
-      embeds: [],
-      components: [],
-    });
-  }
-  if (confirmation.source === 'customer' && interaction.user.id !== ownerId) {
-    return interaction.reply({ content: 'Only the ticket creator can close this ticket.', ephemeral: true });
-  }
-  if (confirmation.source === 'staff') {
-    const settings = store.getSettings(interaction.guildId);
-    if (!hasTicketManagerRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
-      discardTicketClosure(confirmationId);
-      return interaction.update({
-        content: 'Your permission to close this ticket has changed. The ticket remains open.',
-        embeds: [],
-        components: [],
-      });
-    }
-  }
-  return interaction.showModal(ticketCloseReasonModal(confirmationId));
-}
-
-async function handleTicketCloseReasonModal(interaction) {
-  const confirmationId = interaction.customId.slice('ticket-close-reason:'.length);
-  const confirmation = pendingTicketClosures.get(confirmationId);
-  if (!confirmation
-    || confirmation.guildId !== interaction.guildId
-    || confirmation.userId !== interaction.user.id
-    || confirmation.channelId !== interaction.channelId) {
-    return interaction.reply({
-      content: 'This ticket-close request is no longer available. Please start the close process again.',
-      ephemeral: true,
-    });
-  }
-
-  const channel = interaction.channel;
-  const ownerId = ticketOwnerId(channel);
-  if (!channel || !ownerId || ownerId !== confirmation.ownerId) {
-    discardTicketClosure(confirmationId);
-    return interaction.reply({ content: 'This ticket is no longer active.', ephemeral: true });
-  }
-  if (confirmation.source === 'customer' && interaction.user.id !== ownerId) {
-    return interaction.reply({ content: 'Only the ticket creator can close this ticket.', ephemeral: true });
-  }
-  if (confirmation.source === 'staff') {
-    const settings = store.getSettings(interaction.guildId);
-    if (!hasTicketManagerRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
-      discardTicketClosure(confirmationId);
-      return interaction.reply({
-        content: 'Your permission to close this ticket has changed. The ticket remains open.',
-        ephemeral: true,
-      });
-    }
-  }
-
-  const reason = interaction.fields.getTextInputValue('ticket-close-reason').trim();
-  if (!reason) {
-    return interaction.reply({ content: 'Please enter a reason before closing the ticket.', ephemeral: true });
-  }
-  discardTicketClosure(confirmationId);
-  return closeTicketChannel(interaction, channel, ownerId, reason);
-}
-
 function scheduleVoidCheckForOrder(order, delayOverride = null) {
   if (!order
     || order.status !== 'completed'
@@ -715,11 +259,8 @@ function scheduleVoidCheckForOrder(order, delayOverride = null) {
     if (!currentOrder || currentOrder.status !== 'completed') return;
     const voidReason = 'No Vouch = Voided';
     if (!currentOrder.voidedAt) {
-      const hasTicketVouch = currentOrder.sourceChannelId
-        && store.hasVouchForTicket(currentOrder.guildId, currentOrder.sourceChannelId);
       const vouchDeadline = finishedAt + VOUCH_WINDOW_MS;
-      if (hasTicketVouch
-        || store.hasVouchWithinWindow(currentOrder.guildId, currentOrder.customerId, finishedAt, vouchDeadline)) return;
+      if (store.hasVouchWithinWindow(currentOrder.guildId, currentOrder.customerId, finishedAt, vouchDeadline)) return;
       if (!store.markOrderVoided(currentOrder.id, voidReason)) return;
       try {
         await updateVoidedRole(currentOrder.guildId, currentOrder.customerId, true);
@@ -741,28 +282,6 @@ function scheduleVoidCheckForOrder(order, delayOverride = null) {
         }
       } else {
         console.error(`Could not post void notification for order ${updatedOrder.id}: no voided channel is configured.`);
-      }
-    }
-
-    if (!notificationPending) {
-      try {
-        const ticketChannel = currentOrder.sourceChannelId
-          ? await client.channels.fetch(currentOrder.sourceChannelId)
-          : null;
-        if (ticketChannel
-          && ticketChannel.guildId === currentOrder.guildId
-          && ticketChannel.isTextBased()
-          && ticketOwnerId(ticketChannel) === currentOrder.customerId) {
-          await archiveAndDeleteTicket(
-            ticketChannel,
-            currentOrder.customerId,
-            client.user.id,
-            client.user.tag,
-            voidReason,
-          );
-        }
-      } catch (error) {
-        console.error(`Could not automatically close ticket for order ${currentOrder.id} after 12 hours without a vouch:`, error);
       }
     }
   }, delay);
@@ -987,15 +506,6 @@ async function restoreScheduledGiveaways() {
   }
 }
 
-async function postTicketPanel(channel) {
-  if (!channel?.isTextBased() || typeof channel.send !== 'function') {
-    throw new Error('The ticket panel must be posted in a sendable text channel.');
-  }
-  return sendV2(channel, {
-    components: [ticketPanelButtons()],
-  });
-}
-
 async function fetchGuildChannelById(guild, channelId) {
   if (!/^\d{17,20}$/.test(channelId ?? '')) {
     throw new Error('Enter a valid Discord channel ID.');
@@ -1005,101 +515,6 @@ async function fetchGuildChannelById(guild, channelId) {
     throw new Error('The channel ID must belong to this server.');
   }
   return channel;
-}
-
-async function getTicketMessages(channel) {
-  const messages = [];
-  let before;
-  let hasMore = true;
-  while (hasMore) {
-    const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
-    if (batch.size === 0) break;
-    messages.push(...batch.values());
-    const oldest = batch.reduce((result, message) => (
-      !result || message.createdTimestamp < result.createdTimestamp ? message : result
-    ), null);
-    before = oldest.id;
-    hasMore = batch.size === 100;
-  }
-  return messages.sort((first, second) => first.createdTimestamp - second.createdTimestamp);
-}
-
-async function requestTicketClosure(interaction, channel, ownerId, source) {
-  const settings = store.getSettings(interaction.guildId);
-  if (!settings?.ticketTranscriptChannelId) {
-    return interaction.reply({ content: 'Ticket transcripts are not configured. Ask an administrator to run `/set ticket_transcript channel:#channel` before closing tickets.', ephemeral: true });
-  }
-  const confirmationId = randomUUID();
-  const timeoutId = setTimeout(() => discardTicketClosure(confirmationId), TICKET_CLOSE_CONFIRMATION_DURATION_MS);
-  timeoutId.unref();
-  pendingTicketClosures.set(confirmationId, {
-    guildId: interaction.guildId,
-    channelId: channel.id,
-    ownerId,
-    userId: interaction.user.id,
-    source,
-    timeoutId,
-  });
-  return interaction.reply({
-    embeds: [ticketCloseConfirmationEmbed(channel)],
-    components: [ticketCloseConfirmationButtons(confirmationId)],
-    allowedMentions: { parse: [] },
-    ephemeral: true,
-  });
-}
-
-async function closeTicketChannel(interaction, channel, ownerId, reason) {
-  const settings = store.getSettings(channel.guildId);
-  if (!settings?.ticketTranscriptChannelId) {
-    const response = {
-      content: 'Ticket transcripts are not configured. Ask an administrator to run `/set ticket_transcript channel:#channel` before closing tickets.',
-      ephemeral: true,
-    };
-    return interaction.deferred || interaction.replied
-      ? interaction.editReply(response)
-      : interaction.reply(response);
-  }
-  if (!interaction.deferred && !interaction.replied) {
-    await interaction.deferReply({ ephemeral: true });
-  }
-  const transcriptChannel = await archiveAndDeleteTicket(
-    channel,
-    ownerId,
-    interaction.user.id,
-    interaction.user.tag,
-    reason,
-  );
-  return interaction.editReply(`Ticket closed and deleted. Transcript posted in ${transcriptChannel}.`);
-}
-
-async function archiveAndDeleteTicket(channel, ownerId, closedById, closedByTag, reason) {
-  const settings = store.getSettings(channel.guildId);
-  if (!settings?.ticketTranscriptChannelId) {
-    throw new Error(`Ticket transcript channel is not configured for guild ${channel.guildId}.`);
-  }
-  const transcriptChannel = await client.channels.fetch(settings.ticketTranscriptChannelId);
-  if (!transcriptChannel?.isTextBased() || typeof transcriptChannel.send !== 'function') {
-    throw new Error(`Configured transcript channel ${settings.ticketTranscriptChannelId} is not a sendable text channel.`);
-  }
-  const messages = await getTicketMessages(channel);
-  const transcript = ticketTranscriptText(messages);
-  const claimedMatch = channel.topic.match(/(?:^|;)ticket-claimed:(\d+)(?:;|$)/);
-  const transcriptEmbed = ticketTranscriptEmbed({
-    channelId: channel.id,
-    createdAt: channel.createdAt,
-    ownerId,
-    closedById,
-    claimedById: claimedMatch?.[1],
-    reason,
-  });
-  const transcriptFile = ticketTranscriptAttachment(channel.name, transcript);
-  await transcriptChannel.send({
-    embeds: [transcriptEmbed],
-    files: [transcriptFile],
-    allowedMentions: { parse: [] },
-  });
-  await channel.delete(`Ticket closed by ${closedByTag}; transcript posted in ${transcriptChannel.id}`);
-  return transcriptChannel;
 }
 
 function canUseOrderButtons(interaction) {
@@ -1159,125 +574,6 @@ async function refreshStickyMessage(message) {
   }
 }
 
-async function withTicketClaimLock(channelId, action) {
-  const previous = ticketClaimLocks.get(channelId) ?? Promise.resolve();
-  let release;
-  const current = new Promise((resolve) => {
-    release = resolve;
-  });
-  ticketClaimLocks.set(channelId, current);
-  await previous;
-  try {
-    return await action();
-  } finally {
-    release();
-    if (ticketClaimLocks.get(channelId) === current) ticketClaimLocks.delete(channelId);
-  }
-}
-
-async function createTicketChannel(interaction, type, orderForm, reportForm, othersForm) {
-  const guild = interaction.guild;
-  if (!guild) throw new Error('Tickets can only be created in a server.');
-  return withTicketCreationLock(`${guild.id}:${interaction.user.id}`, async () => {
-    const channels = await guild.channels.fetch();
-    if (!ticketTypeAllowsMultipleActiveTickets(type)) {
-      const existingTicket = findActiveTicket(channels, interaction.user.id);
-      if (existingTicket) return { channel: existingTicket, created: false };
-    }
-
-    const settings = store.getSettings(interaction.guildId);
-    const ticketRoleIds = ticketAccessRoleIds(settings, type);
-    for (const roleId of ticketRoleIds) {
-      if (!guild.roles.cache.has(roleId)) {
-        throw new Error(`Configured ticket role ${roleId} no longer exists.`);
-      }
-    }
-    const permissionOverwrites = [
-      {
-        id: guild.roles.everyone.id,
-        deny: [PermissionFlagsBits.ViewChannel],
-      },
-      ticketOwnerPermissionOverwrite(interaction.user.id, type),
-      {
-        id: client.user.id,
-        allow: [
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.EmbedLinks,
-          PermissionFlagsBits.ManageChannels,
-        ],
-      },
-    ];
-    for (const roleId of ticketRoleIds) {
-      permissionOverwrites.push(ticketAccessRolePermissionOverwrite(roleId, type, settings));
-    }
-    let parent;
-    const categorySettingKey = {
-      order: 'ticketOrderCategoryId',
-      report: 'ticketReportCategoryId',
-      others: 'ticketOthersCategoryId',
-    }[type];
-    const categoryId = settings?.[categorySettingKey] ?? settings?.ticketCategoryId;
-    if (categoryId) {
-      parent = await fetchGuildChannelById(guild, categoryId);
-      if (parent.type !== ChannelType.GuildCategory) {
-        throw new Error(`Configured ticket category ${categoryId} is not a category.`);
-      }
-    }
-
-    const channel = await guild.channels.create({
-      name: ticketChannelName(
-        type,
-        interaction.user.username,
-        orderForm?.product ?? reportForm?.product ?? othersForm?.type,
-      ),
-      type: ChannelType.GuildText,
-      ...(parent ? { parent: parent.id } : {}),
-      permissionOverwrites,
-      reason: `${type} ticket opened by ${interaction.user.tag}`,
-    });
-    await channel.setTopic(
-      ticketChannelTopic(interaction.user.id, type, orderForm),
-      `${type} ticket metadata for ${interaction.user.tag}`,
-    );
-    const ticketMessagePayload = {
-      ...ticketManagerMentionPayload(settings),
-      ...(type === 'order'
-        ? { content: ticketOrderText(orderForm) }
-        : { embeds: [ticketEmbed(type, interaction.user, orderForm, reportForm, othersForm)] }),
-      components: [ticketButtons()],
-    };
-    await sendV2(channel, type === 'order'
-      ? standardPayload(ticketMessagePayload)
-      : ticketMessagePayload);
-    if (type === 'order') {
-      await sendV2(channel, {
-        components: [orderTicketTermsContainer()],
-        flags: MessageFlags.IsComponentsV2,
-        allowedMentions: { parse: [] },
-      });
-    }
-    return { channel, created: true };
-  });
-}
-
-async function updateOthersTicketRoleAccess(guild, previousSettings, settings) {
-  const roleIds = new Set([
-    ...ticketAccessRoleIds(previousSettings, 'others'),
-    ...ticketAccessRoleIds(settings, 'others'),
-  ]);
-  const channels = await guild.channels.fetch();
-  for (const channel of channels.values()) {
-    if (!channel.topic?.match(/(?:^|;)ticket-type:others(?:;|$)/) || channel.name.startsWith('closed-')) continue;
-    for (const roleId of roleIds) {
-      await channel.permissionOverwrites.edit(roleId, {
-        ViewChannel: roleId === settings.psmRoleId,
-      });
-    }
-  }
-}
-
 async function handleCommand(interaction) {
   if (interaction.commandName === 'help') {
     return interaction.reply({
@@ -1319,69 +615,6 @@ async function handleCommand(interaction) {
     return interaction.editReply(`Joined **${channel.name}**. I’ll reconnect here after a restart.`);
   }
 
-  if (interaction.commandName === 'ticketsetup') {
-    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-      return interaction.reply({ content: 'Only server administrators can post the ticket panel.', ephemeral: true });
-    }
-    await postTicketPanel(interaction.channel);
-    return interaction.reply({ content: `Ticket panel posted in ${interaction.channel}.`, ephemeral: true });
-  }
-
-  if (interaction.commandName === 'ticket' && interaction.options.getSubcommand() === 'setup') {
-    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-      return interaction.reply({ content: 'Only server administrators can post the ticket panel.', ephemeral: true });
-    }
-    const channel = interaction.channel;
-    if (!channel?.isTextBased() || typeof channel.send !== 'function') {
-      return interaction.reply({ content: 'Run `/ticket setup` in a server text channel.', ephemeral: true });
-    }
-    const staffRole = interaction.options.getRole('staff_role');
-    if (staffRole) {
-      store.setSettings(interaction.guildId, { ticketStaffRoleId: staffRole.id });
-    }
-    await postTicketPanel(channel);
-    return interaction.reply({ content: `Ticket panel posted in ${channel}.`, ephemeral: true });
-  }
-
-  if (interaction.commandName === 'setupticketcategory') {
-    const categoryId = interaction.options.getString('category_id', true).trim();
-    let category;
-    try {
-      category = await fetchGuildChannelById(interaction.guild, categoryId);
-    } catch (error) {
-      return interaction.reply({ content: error.message, ephemeral: true });
-    }
-    if (category.type !== ChannelType.GuildCategory) {
-      return interaction.reply({ content: 'That ID is not a category in this server.', ephemeral: true });
-    }
-    store.setSettings(interaction.guildId, { ticketCategoryId: category.id });
-    return interaction.reply({ content: `New ticket channels will be created in **${category.name}**.`, ephemeral: true });
-  }
-
-  const ticketCategorySettings = {
-    ordercategory: ['ticketOrderCategoryId', 'order'],
-    reportcategory: ['ticketReportCategoryId', 'report'],
-    othercategory: ['ticketOthersCategoryId', 'other'],
-  };
-  if (ticketCategorySettings[interaction.commandName]) {
-    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-      return interaction.reply({ content: 'Only server administrators can configure ticket categories.', ephemeral: true });
-    }
-    const [settingKey, label] = ticketCategorySettings[interaction.commandName];
-    const categoryId = interaction.options.getString('category_id', true).trim();
-    let category;
-    try {
-      category = await fetchGuildChannelById(interaction.guild, categoryId);
-    } catch (error) {
-      return interaction.reply({ content: error.message, ephemeral: true });
-    }
-    if (category.type !== ChannelType.GuildCategory) {
-      return interaction.reply({ content: 'That ID is not a category in this server.', ephemeral: true });
-    }
-    store.setSettings(interaction.guildId, { [settingKey]: category.id });
-    return interaction.reply({ content: `New ${label} tickets will be created in **${category.name}**.`, ephemeral: true });
-  }
-
   if (interaction.commandName === 'setup') {
     const channel = interaction.options.getChannel('channel');
     const staffRole = interaction.options.getRole('staff_role');
@@ -1411,26 +644,6 @@ async function handleCommand(interaction) {
     return interaction.reply({ content: `Customers with voided orders can vouch in ${channel}.`, ephemeral: true });
   }
 
-  if (interaction.commandName === 'set' && interaction.options.getSubcommand() === 'psm') {
-    const role = interaction.options.getRole('role', true);
-    const previousSettings = store.getSettings(interaction.guildId) ?? {};
-    const settings = { ...previousSettings, psmRoleId: role.id };
-    store.setSettings(interaction.guildId, { psmRoleId: role.id });
-    try {
-      await updateOthersTicketRoleAccess(interaction.guild, previousSettings, settings);
-    } catch (error) {
-      console.error('Could not update other ticket visibility:', error);
-      return interaction.reply({
-        content: `The PSM role is set to **${role.name}**, but I could not update every existing other ticket. Check that I can manage channel permissions.`,
-        ephemeral: true,
-      });
-    }
-    return interaction.reply({
-      content: `**${role.name}** can now view other tickets. Existing open tickets were updated.`,
-      ephemeral: true,
-    });
-  }
-
   if (interaction.commandName === 'tip' && interaction.options.getSubcommand() === 'channel') {
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
       return interaction.reply({ content: 'Only a server administrator can set the tip channel.', ephemeral: true });
@@ -1441,49 +654,6 @@ async function handleCommand(interaction) {
     }
     store.setSettings(interaction.guildId, { tipChannelId: channel.id });
     return interaction.reply({ content: `All tips will be posted in ${channel}.`, ephemeral: true });
-  }
-
-  if (interaction.commandName === 'tip' && interaction.options.getSubcommand() === 'send') {
-    const settings = store.getSettings(interaction.guildId);
-    if (!isOrderStaff(interaction, settings)) {
-      return interaction.reply({ content: 'Only authorized staff can send tips.', ephemeral: true });
-    }
-    const tipChannelId = settings?.tipChannelId;
-    if (!tipChannelId) {
-      return interaction.reply({ content: 'The tip channel is not configured. Ask an administrator to run `/tip channel channel:#tips`.', ephemeral: true });
-    }
-    const recipientId = ticketOwnerId(interaction.channel);
-    if (!recipientId) {
-      return interaction.reply({ content: 'Run `/tip send` inside an active ticket so the ticket owner can be mentioned.', ephemeral: true });
-    }
-
-    await interaction.deferReply({ ephemeral: true });
-    let channel;
-    try {
-      channel = await client.channels.fetch(tipChannelId);
-    } catch {
-      return interaction.editReply('The configured tip channel could not be found. Ask an administrator to set it again with `/tip channel`.');
-    }
-    if (!channel?.isTextBased() || typeof channel.send !== 'function' || channel.guildId !== interaction.guildId) {
-      return interaction.editReply('The configured tip destination is not a text channel in this server. Ask an administrator to set it again with `/tip channel`.');
-    }
-
-    const amount = new Intl.NumberFormat('en-PH', { maximumFractionDigits: 2 })
-      .format(interaction.options.getNumber('amount', true));
-    await sendV2(channel, standardPayload({
-      content: tipMessage(`<@${recipientId}>`, amount),
-      allowedMentions: { parse: [], users: [recipientId] },
-    }));
-    return interaction.editReply(`Tip message for <@${recipientId}> sent to ${channel}.`);
-  }
-
-  if (interaction.commandName === 'set' && interaction.options.getSubcommand() === 'ticket_transcript') {
-    const channel = interaction.options.getChannel('channel', true);
-    if (!channel.isTextBased() || typeof channel.send !== 'function' || channel.guildId !== interaction.guildId) {
-      return interaction.reply({ content: 'Choose a text channel in this server.', ephemeral: true });
-    }
-    store.setSettings(interaction.guildId, { ticketTranscriptChannelId: channel.id });
-    return interaction.reply({ content: `Closed ticket transcripts will be posted in ${channel}.`, ephemeral: true });
   }
 
   if (interaction.commandName === 'set' && interaction.options.getSubcommand() === 'voided') {
@@ -1547,20 +717,28 @@ async function handleCommand(interaction) {
       return interaction.reply({ content: 'Only staff can submit orders.', ephemeral: true });
     }
     const settings = store.getSettings(interaction.guildId);
-    if (!settings) {
-      return interaction.reply({ content: 'The order channel has not been set up yet. Ask an administrator to run `/setup`.', ephemeral: true });
-    }
-    const orderChannelId = settings.orderChannelId ?? settings.channelId;
-    if (!orderChannelId) {
-      return interaction.reply({ content: 'The order channel has not been set up yet. Ask an administrator to run `/setorder channel:#channel`.', ephemeral: true });
-    }
     await interaction.deferReply({ ephemeral: true });
-    const customerId = ticketCustomerId(interaction.channel, interaction.user.id);
+    const customerId = interaction.user.id;
     let customerUsername;
     try {
       customerUsername = (await client.users.fetch(customerId)).username;
     } catch (error) {
       console.error(`Could not fetch username for order customer ${customerId}:`, error);
+    }
+    const configuredChannelId = settings?.orderChannelId ?? settings?.channelId;
+    let channel = interaction.channel;
+    if (configuredChannelId) {
+      try {
+        const configuredChannel = await client.channels.fetch(configuredChannelId);
+        if (configuredChannel?.isTextBased() && typeof configuredChannel.send === 'function') {
+          channel = configuredChannel;
+        }
+      } catch (error) {
+        console.error(`Could not fetch configured order channel ${configuredChannelId}:`, error);
+      }
+    }
+    if (!channel?.isTextBased() || typeof channel.send !== 'function') {
+      return interaction.editReply('Run `/order` in a server text channel.');
     }
     const order = store.addOrder({
       guildId: interaction.guildId,
@@ -1572,9 +750,7 @@ async function handleCommand(interaction) {
       supporterId: interaction.options.getUser('supporter', true).id,
       preparedById: interaction.user.id,
       quantity: interaction.options.getInteger('quantity') ?? 1,
-      ticketProduct: await ticketProduct(interaction.channel),
     });
-    const channel = await client.channels.fetch(orderChannelId);
     const message = await sendV2(channel, standardPayload(orderMessagePayload(order)));
     store.setOrderMessage(order.id, channel.id, message.id);
     scheduleOrderExpiration(store.getOrder(order.id));
@@ -1582,17 +758,10 @@ async function handleCommand(interaction) {
   }
 
   if (interaction.commandName === 'queue') {
-    const ownerId = ticketOwnerId(interaction.channel);
-    if (!ownerId || !isOrderTicket(interaction.channel)) {
-      return interaction.reply({
-        content: 'Run `/queue` inside an active order ticket so I can use that ticket owner’s order.',
-        ephemeral: true,
-      });
-    }
-    const order = store.getLatestOrderForSource(interaction.guildId, interaction.channelId, ownerId);
+    const order = store.getLatestOrderForSource(interaction.guildId, interaction.channelId);
     if (!order) {
       return interaction.reply({
-        content: `No order was found for the ticket owner <@${ownerId}> in this ticket. Run \`/order\` here first, then use \`/queue\`.`,
+        content: 'No order was found for this channel.',
         ephemeral: true,
       });
     }
@@ -1603,31 +772,6 @@ async function handleCommand(interaction) {
         users: [...new Set([order.customerId, order.supporterId].filter(Boolean))],
       },
     }));
-  }
-
-  if (interaction.commandName === 'queuelist') {
-    if (!ticketOwnerId(interaction.channel)) {
-      return interaction.reply({
-        content: 'Run `/queuelist` inside an active ticket to view the order queue.',
-        ephemeral: true,
-      });
-    }
-    return interaction.reply({
-      embeds: [queueEmbed(store.listActive(interaction.guildId))],
-      allowedMentions: { parse: [] },
-    });
-  }
-
-  if (interaction.commandName === 'solving') {
-    const result = calculateExpression(interaction.options.getString('expression', true));
-    if (!result) {
-      return interaction.reply({ content: 'Enter a valid expression using numbers, `+`, `-`, `*`, and parentheses.', ephemeral: true });
-    }
-    return interaction.reply({
-      components: [multiplicationContainer(result)],
-      flags: MessageFlags.IsComponentsV2,
-      allowedMentions: { parse: [] },
-    });
   }
 
   if (interaction.commandName === 'claim') {
@@ -1648,14 +792,11 @@ async function handleCommand(interaction) {
     if (!isStaff(interaction)) {
       return interaction.reply({ content: 'Only authorized staff can send payment reminders.', ephemeral: true });
     }
-    if (!ticketOwnerId(interaction.channel)) {
-      return interaction.reply({ content: 'Run `/payment` inside an active ticket.', ephemeral: true });
-    }
     await sendV2(interaction.channel, {
       components: [paymentMethodContainer()],
       allowedMentions: { parse: [] },
     });
-    return interaction.reply({ content: 'Payment options sent in this ticket.', ephemeral: true });
+    return interaction.reply({ content: 'Payment options sent.', ephemeral: true });
   }
 
   if (interaction.commandName === 'giveaway') {
@@ -1782,7 +923,7 @@ async function handleCommand(interaction) {
     if (image?.contentType && !image.contentType.startsWith('image/')) {
       return interaction.reply({ content: 'The attachment must be an image.', ephemeral: true });
     }
-    await sendV2(channel, {
+    await channel.send({
       content: text,
       ...(image ? {
         files: [{
@@ -1829,7 +970,7 @@ async function handleCommand(interaction) {
     });
   }
 
-  if (interaction.commandName === 'robuxavail') {
+  if (interaction.commandName === 'openshop') {
     if (!isStaff(interaction)) {
       return interaction.reply({ content: 'You do not have permission to post shop messages.', ephemeral: true });
     }
@@ -1837,124 +978,69 @@ async function handleCommand(interaction) {
     if (!channel?.isTextBased() || typeof channel.send !== 'function') {
       return interaction.reply({ content: 'Run this command in a server text channel.', ephemeral: true });
     }
-    await interaction.deferReply({ ephemeral: true });
-    await sendV2(channel, {
-      content: robuxAvailabilityMessage(),
-      allowedMentions: { parse: [], roles: [SHOP_ANNOUNCEMENT_ROLE_ID] },
-    });
-    return interaction.deleteReply();
-  }
-
-  if (['robuxform', 'openshop', 'closeshop'].includes(interaction.commandName)) {
-    if (!isStaff(interaction)) {
-      return interaction.reply({ content: 'You do not have permission to post shop messages.', ephemeral: true });
-    }
-    const channel = interaction.channel;
-    if (!channel?.isTextBased() || typeof channel.send !== 'function') {
-      return interaction.reply({ content: 'Run this command in a server text channel.', ephemeral: true });
-    }
-    const container = interaction.commandName === 'robuxform'
-      ? robuxFormContainer()
-      : interaction.commandName === 'openshop'
-        ? openShopContainer()
-        : closeShopContainer();
+    const container = openShopContainer();
     await interaction.deferReply({ ephemeral: true });
     await sendV2(channel, {
       components: [container],
       flags: MessageFlags.IsComponentsV2,
-      allowedMentions: interaction.commandName === 'robuxform'
-        ? { parse: [] }
-        : { roles: [SHOP_ANNOUNCEMENT_ROLE_ID] },
+      allowedMentions: { roles: [SHOP_ANNOUNCEMENT_ROLE_ID] },
     });
-    return interaction.editReply({ content: `Posted the ${interaction.commandName === 'robuxform' ? 'Robux fill-up form' : `shop ${interaction.commandName === 'openshop' ? 'open' : 'closed'} announcement`}.` });
+    return interaction.editReply({ content: 'Posted the shop open announcement.' });
   }
 
   if (interaction.commandName === 'vouch') {
     const settings = store.getSettings(interaction.guildId);
-    if (interaction.channelId === settings?.voidVouchChannelId) {
-      const order = await getEligibleVoidedVouchOrder(interaction.guildId, interaction.user.id);
-      if (!order) {
-        return interaction.reply({ content: 'No unvouched voided order is available for a vouch.', ephemeral: true });
-      }
-      const submittedItems = interaction.options.getString('items', true).trim();
-      const feedback = interaction.options.getString('feedback', true).trim();
-      const proofs = ['proof', 'proof2']
-        .map((name) => interaction.options.getAttachment(name))
-        .filter(Boolean);
-      return prepareVouchPreview(interaction, {
-        guildId: interaction.guildId,
-        submittedItems,
-        quantity: order.quantity ?? null,
-        feedback,
-        proofs,
-        ticketChannel: { id: order.sourceChannelId },
-        voidedRecovery: true,
-      });
-    }
-    if (ticketOwnerId(interaction.channel) !== interaction.user.id
-      || !/(?:^|;)ticket-type:order(?:;|$)/.test(interaction.channel?.topic ?? '')) {
-      return interaction.reply({
-        content: 'You can only vouch as the owner of your active order ticket. Use the Vouch now button in your order DM to open the form.',
-        ephemeral: true,
-      });
-    }
-    const ticket = await getEligibleVouchTicket(
-      interaction.guildId,
-      interaction.channelId,
-      interaction.user.id,
-    );
-    if (!ticket) {
-      return interaction.reply({
-        content: 'This order ticket must have an order and must not already have a vouch.',
-        ephemeral: true,
-      });
-    }
     const submittedItems = interaction.options.getString('items', true).trim();
     const feedback = interaction.options.getString('feedback', true).trim();
     const proofs = ['proof', 'proof2']
       .map((name) => interaction.options.getAttachment(name))
       .filter(Boolean);
-    const quantity = await ticketQuantity(ticket.channel);
-    return prepareVouchPreview(interaction, {
-      guildId: interaction.guildId,
-      submittedItems,
-      quantity,
-      feedback,
-      proofs,
-      ticketChannel: ticket.channel,
-    });
-  }
-
-  if (interaction.commandName === 'checkvouch') {
-    const user = interaction.options.getUser('user') ?? interaction.user;
-    const vouches = store.listVouches(interaction.guildId, user.id);
-    const lines = [];
-    let characterCount = 0;
-    for (const vouch of vouches) {
-      const date = new Date(vouch.createdAt).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        timeZone: 'Asia/Manila',
-      });
-      const line = `${date} - ${vouch.items}`;
-      if (characterCount + line.length + 1 > 3500) break;
-      lines.push(line);
-      characterCount += line.length + 1;
+    if (!proofs.length) {
+      return interaction.reply({ content: 'Please attach at least one proof image.', ephemeral: true });
     }
-    const remaining = vouches.length - lines.length;
-    const description = [
-      `**Check vouch:** <@${user.id}>`,
-      `**Total no. of vouches:** ${vouches.length}`,
-      '',
-      lines.length ? lines.join('\n') : 'No vouches recorded yet.',
-      remaining > 0 ? `\n...and ${remaining} more vouches.` : '',
-    ].join('\n');
-    const embed = new EmbedBuilder()
-      .setColor(0x35a16b)
-      .setTitle('Vouch History')
-      .setDescription(description);
-    return interaction.reply({ embeds: [embed], allowedMentions: { parse: [] } });
+    await interaction.deferReply({ ephemeral: true });
+    try {
+      const imageBuffers = [];
+      for (const proof of proofs) {
+        const response = await fetch(proof.url, { signal: AbortSignal.timeout(15000) });
+        if (!response.ok) throw new Error(`Proof download returned HTTP ${response.status}.`);
+        imageBuffers.push(Buffer.from(await response.arrayBuffer()));
+      }
+      const proofCollage = await createProofCollage(imageBuffers);
+      let channel = interaction.channel;
+      if (settings?.vouchChannelId) {
+        try {
+          const configuredChannel = await client.channels.fetch(settings.vouchChannelId);
+          if (configuredChannel?.isTextBased() && typeof configuredChannel.send === 'function') {
+            channel = configuredChannel;
+          }
+        } catch (error) {
+          console.error(`Could not fetch configured vouch channel ${settings.vouchChannelId}:`, error);
+        }
+      }
+      if (!channel?.isTextBased() || typeof channel.send !== 'function') {
+        throw new Error('The vouch command must be run in a server text channel.');
+      }
+      const vouchedAt = new Date();
+      const embed = vouchEmbed(interaction.user, submittedItems, feedback, vouchedAt);
+      embed.setImage('attachment://vouch-proofs.png');
+      await sendV2(channel, {
+        embeds: [embed],
+        files: [{ attachment: proofCollage, name: 'vouch-proofs.png' }],
+        allowedMentions: { parse: [] },
+      });
+      store.addVouch({
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        items: submittedItems,
+        createdAt: vouchedAt.toISOString(),
+      });
+      await updateVoidedRole(interaction.guildId, interaction.user.id, false);
+      return interaction.editReply(`Your vouch was posted in ${channel}.`);
+    } catch (error) {
+      console.error('Could not post vouch:', error);
+      return interaction.editReply('Could not process or post the vouch. Please try again.');
+    }
   }
 
   if (interaction.commandName === 'stickymessage') {
@@ -1992,215 +1078,6 @@ async function handleCommand(interaction) {
     content: `The /${interaction.commandName} command is not implemented. Please contact an administrator.`,
     ephemeral: true,
   });
-}
-
-async function handleTicketButton(interaction) {
-  if (interaction.customId === 'ticket:terms-agree') {
-    const channel = interaction.channel;
-    const ownerId = ticketOwnerId(channel);
-    if (!channel || !ownerId || ownerId !== interaction.user.id || !ticketTermsRequired(channel)) {
-      return interaction.reply({ content: 'Only the owner of this order ticket can accept its terms.', ephemeral: true });
-    }
-    if (ticketTermsAccepted(channel)) {
-      return interaction.reply({ content: 'You have already accepted these terms.', ephemeral: true });
-    }
-
-    await interaction.deferUpdate();
-    await channel.permissionOverwrites.edit(ownerId, {
-      ViewChannel: true,
-      SendMessages: true,
-      SendMessagesInThreads: true,
-      ReadMessageHistory: true,
-      AttachFiles: true,
-      EmbedLinks: true,
-    });
-    const settings = store.getSettings(interaction.guildId);
-    for (const roleId of ticketAccessRoleIds(settings)) {
-      await channel.permissionOverwrites.edit(roleId, {
-        ViewChannel: true,
-        SendMessages: true,
-        SendMessagesInThreads: true,
-        ReadMessageHistory: true,
-      });
-    }
-    await channel.setTopic(`${channel.topic};ticket-terms-accepted`);
-    await interaction.message.edit({
-      components: [orderTicketTermsContainer(true)],
-      flags: MessageFlags.IsComponentsV2,
-      allowedMentions: { parse: [] },
-    });
-    return interaction.followUp({
-      content: 'You agreed to the terms. You can now send messages in this ticket.',
-      ephemeral: true,
-    });
-  }
-
-  if (interaction.customId === 'ticket:order') {
-    const settings = store.getSettings(interaction.guildId);
-    if (hasVoidedRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
-      return interaction.reply({ content: 'Members with the voided role cannot open order tickets.', ephemeral: true });
-    }
-    return interaction.showModal(orderTicketModal());
-  }
-  if (interaction.customId === 'ticket:report') {
-    return interaction.showModal(reportTicketModal());
-  }
-  if (interaction.customId === 'ticket:others') {
-    return interaction.showModal(othersTicketModal());
-  }
-  if (interaction.customId === 'ticket:claim') {
-    const channel = interaction.channel;
-    const ownerMatch = channel?.topic?.match(/(?:^|;)ticket-owner:(\d+)(?:;|$)/);
-    if (!channel || !ownerMatch) {
-      return interaction.reply({ content: 'This channel is not an active ticket.', ephemeral: true });
-    }
-    const settings = store.getSettings(interaction.guildId);
-    const ticketRoleIds = ticketAccessRoleIds(settings, ticketType(channel));
-    const managerRoleIds = ticketManagerRoleIds(settings);
-    if (!managerRoleIds.some((roleId) => memberHasRole(interaction, roleId))) {
-      return interaction.reply({ content: 'Only members with the configured `/setadmin` or `/setowner` role can claim tickets.', ephemeral: true });
-    }
-    if (ticketTermsRequired(channel) && !ticketTermsAccepted(channel)) {
-      return interaction.reply({ content: 'The ticket owner must accept the terms before this ticket can be claimed.', ephemeral: true });
-    }
-
-    await interaction.deferReply({ ephemeral: true });
-    return withTicketClaimLock(channel.id, async () => {
-      const currentChannel = await channel.guild.channels.fetch(channel.id);
-      if (currentChannel.name.startsWith('closed-')) {
-        return interaction.editReply('This ticket has already been closed.');
-      }
-      const claimedMatch = currentChannel.topic?.match(/(?:^|;)ticket-claimed:(\d+)(?:;|$)/);
-      if (claimedMatch) {
-        return interaction.editReply(`This ticket has already been claimed by <@${claimedMatch[1]}>.`);
-      }
-
-      for (const roleId of ticketRoleIds) {
-        await currentChannel.permissionOverwrites.edit(roleId, {
-          SendMessages: false,
-          SendMessagesInThreads: false,
-        });
-      }
-      await currentChannel.permissionOverwrites.edit(interaction.user.id, {
-        ViewChannel: true,
-        SendMessages: true,
-        SendMessagesInThreads: true,
-        ReadMessageHistory: true,
-      });
-      await currentChannel.setTopic(`${currentChannel.topic};ticket-claimed:${interaction.user.id}`);
-      await interaction.message.edit({
-        content: `Claimed by <@${interaction.user.id}>`,
-        components: [ticketButtons(true)],
-        allowedMentions: { parse: [] },
-      });
-      return interaction.editReply('You claimed this ticket. Other ticket staff can view it but cannot send messages.');
-    });
-  }
-  if (interaction.customId === 'ticket:unclaim') {
-    const channel = interaction.channel;
-    const ownerMatch = channel?.topic?.match(/(?:^|;)ticket-owner:(\d+)(?:;|$)/);
-    if (!channel || !ownerMatch) {
-      return interaction.reply({ content: 'This channel is not an active ticket.', ephemeral: true });
-    }
-
-    await interaction.deferReply({ ephemeral: true });
-    return withTicketClaimLock(channel.id, async () => {
-      const currentChannel = await channel.guild.channels.fetch(channel.id);
-      const claimedMatch = currentChannel.topic?.match(/(?:^|;)ticket-claimed:(\d+)(?:;|$)/);
-      if (!claimedMatch) {
-        return interaction.editReply('This ticket is not currently claimed.');
-      }
-      if (claimedMatch[1] !== interaction.user.id) {
-        return interaction.editReply('Only the staff member who claimed this ticket can unclaim it.');
-      }
-
-      const settings = store.getSettings(interaction.guildId);
-      for (const roleId of ticketAccessRoleIds(settings, ticketType(currentChannel))) {
-        await currentChannel.permissionOverwrites.edit(roleId, {
-          SendMessages: true,
-          SendMessagesInThreads: true,
-        });
-      }
-      if (interaction.user.id !== ownerMatch[1]) {
-        await currentChannel.permissionOverwrites.delete(interaction.user.id);
-      }
-      await currentChannel.setTopic(currentChannel.topic.replace(/;ticket-claimed:\d+/, ''));
-      await interaction.message.edit({
-        content: 'Ticket unclaimed and available for another staff member to claim.',
-        components: [ticketButtons()],
-        allowedMentions: { parse: [] },
-      });
-      return interaction.editReply('You unclaimed this ticket. Another authorized staff member can now claim it.');
-    });
-  }
-  if (interaction.customId === 'ticket:close') {
-    const channel = interaction.channel;
-    const ownerId = ticketOwnerId(channel);
-    if (!channel || !ownerId) {
-      return interaction.reply({ content: 'This channel is not an active ticket.', ephemeral: true });
-    }
-    const settings = store.getSettings(interaction.guildId);
-    if (!hasTicketManagerRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
-      return interaction.reply({ content: 'Only members with the configured `/setadmin` or `/setowner` role can close tickets.', ephemeral: true });
-    }
-    return requestTicketClosure(interaction, channel, ownerId, 'staff');
-  }
-}
-
-async function handleTicketModal(interaction) {
-  if (interaction.customId === 'ticket:others-form') {
-    const result = parseOthersTicketForm({
-      type: interaction.fields.getTextInputValue('ticket-others-message'),
-    });
-    if (result.error) {
-      return interaction.reply({ content: result.error, ephemeral: true });
-    }
-    await interaction.deferReply({ ephemeral: true });
-    const ticketResult = await createTicketChannel(interaction, 'others', undefined, undefined, result.value);
-    if (!ticketResult.created) {
-      return interaction.editReply(`You already have an active ticket: ${ticketResult.channel}. Close it before opening another.`);
-    }
-    return interaction.editReply(`Your others ticket is ready: ${ticketResult.channel}`);
-  }
-
-  if (interaction.customId === 'ticket:report-form') {
-    const reportForm = {
-      product: interaction.fields.getTextInputValue('ticket-report-product').trim(),
-      issue: interaction.fields.getTextInputValue('ticket-report-issue').trim(),
-      readRules: interaction.fields.getTextInputValue('ticket-report-rules').trim(),
-    };
-    if (Object.values(reportForm).some((value) => !value)) {
-      return interaction.reply({ content: 'Please fill in all report form fields.', ephemeral: true });
-    }
-    await interaction.deferReply({ ephemeral: true });
-    const result = await createTicketChannel(interaction, 'report', undefined, reportForm);
-    if (!result.created) {
-      return interaction.editReply(`You already have an active ticket: ${result.channel}. Close it before opening another.`);
-    }
-    return interaction.editReply(`Your report ticket is ready: ${result.channel}`);
-  }
-
-  const settings = store.getSettings(interaction.guildId);
-  if (hasVoidedRole(settings, (roleId) => memberHasRole(interaction, roleId))) {
-    return interaction.reply({ content: 'Members with the voided role cannot open order tickets.', ephemeral: true });
-  }
-
-  const submittedOrderForm = {
-    product: interaction.fields.getTextInputValue('ticket-product').trim(),
-    price: interaction.fields.getTextInputValue('ticket-price').trim(),
-    quantity: interaction.fields.getTextInputValue('ticket-quantity').trim(),
-    paymentMethod: interaction.fields.getTextInputValue('ticket-payment-method').trim(),
-  };
-  const result = parseOrderTicketForm(submittedOrderForm);
-  if (result.error) {
-    return interaction.reply({ content: result.error, ephemeral: true });
-  }
-  await interaction.deferReply({ ephemeral: true });
-  const ticketResult = await createTicketChannel(interaction, 'order', result.value);
-  if (!ticketResult.created) {
-    return interaction.editReply(`You already have an active ticket: ${ticketResult.channel}. Close it before opening another.`);
-  }
-  return interaction.editReply(`Your order ticket is ready: ${ticketResult.channel}`);
 }
 
 async function handleButton(interaction) {
@@ -2249,22 +1126,6 @@ async function handleButton(interaction) {
         || typeof sourceChannel.send !== 'function') {
         throw new Error(`Order source channel ${order.sourceChannelId} is unavailable or not a sendable server text channel.`);
       }
-      if (action === 'complete') {
-        let customerUsername = order.customerUsername;
-        if (!customerUsername) {
-          try {
-            const customer = await client.users.fetch(order.customerId);
-            customerUsername = customer.username;
-          } catch (error) {
-            console.error(`Could not fetch username for completed order ${order.id}:`, error);
-          }
-        }
-        try {
-          await sourceChannel.setName(completedTicketChannelName(customerUsername), 'Order completed');
-        } catch (error) {
-          console.error(`Could not rename completed order ticket ${sourceChannel.id}:`, error);
-        }
-      }
       await sendV2(sourceChannel, standardPayload({
         content: statusText,
         allowedMentions: { parse: [] },
@@ -2288,7 +1149,7 @@ async function handleButton(interaction) {
     }));
     if (completionReminderEmbed) {
       await sendV2(customer, {
-        components: [vouchReminderContainer(order.guildId, order.sourceChannelId)],
+        embeds: [completionReminderEmbed],
         allowedMentions: { parse: [] },
       });
     }
@@ -2306,13 +1167,6 @@ async function handleButton(interaction) {
 
 async function handlePaymentButton(interaction) {
   const channel = interaction.channel;
-  const ownerId = ticketOwnerId(channel);
-  if (!channel || !ownerId) {
-    return interaction.reply({ content: 'Payment buttons only work inside an active ticket.', ephemeral: true });
-  }
-  if (interaction.user.id !== ownerId) {
-    return interaction.reply({ content: 'Only the ticket creator can use these payment options.', ephemeral: true });
-  }
   const paymentMethod = interaction.values?.[0]
     ?? interaction.customId.match(/^payment:method:(trudis|giyu)$/)?.[1];
   if (paymentMethod === 'trudis') {
@@ -2336,7 +1190,7 @@ async function handlePaymentButton(interaction) {
       }],
       allowedMentions: { parse: [] },
     });
-    return interaction.reply({ content: 'Giyu payment details sent in this ticket.', ephemeral: true });
+    return interaction.reply({ content: 'Giyu payment details sent.', ephemeral: true });
   }
 }
 
@@ -2352,49 +1206,13 @@ client.on('interactionCreate', async (interaction) => {
   wrapInteractionResponses(interaction);
   try {
     if (interaction.isChatInputCommand()) await handleCommand(interaction);
-    else if (interaction.isButton() && interaction.customId.startsWith('vouch:shortcut:')) {
-      const [, , guildId, ticketChannelId] = interaction.customId.split(':');
-      const ticket = await getEligibleVouchTicket(guildId, ticketChannelId, interaction.user.id);
-      if (!ticket) {
-        await interaction.reply({
-          content: 'This vouch button is only available to the owner of its active order ticket, and each ticket can be vouched once.',
-          ephemeral: true,
-        });
-        return;
-      }
-      const ticketKey = `${guildId}:${ticketChannelId}`;
-      if (pendingVouchesByTicket.has(ticketKey)) {
-        await interaction.reply({
-          content: 'A vouch for this ticket is already waiting for confirmation.',
-          ephemeral: true,
-        });
-      } else {
-        await interaction.showModal(vouchFormModal(guildId, ticketChannelId));
-      }
-    }
-    else if (interaction.isButton() && interaction.customId.startsWith('vouch-preview:')) await handleVouchPreviewButton(interaction);
     else if (interaction.isButton() && interaction.customId.startsWith('dmsorder:')) await handleDmsOrderFormButton(interaction);
     else if (interaction.isButton() && interaction.customId.startsWith('giveaway:')) await handleGiveawayButton(interaction);
-    else if (interaction.isButton() && interaction.customId.startsWith('ticket-close:')) await handleTicketCloseConfirmation(interaction);
-    else if (interaction.isButton() && interaction.customId.startsWith('ticket:')) await handleTicketButton(interaction);
     else if (interaction.isButton() && interaction.customId.startsWith('order:')) await handleButton(interaction);
     else if (interaction.isButton() && interaction.customId.startsWith('payment:')) await handlePaymentButton(interaction);
     else if (interaction.isStringSelectMenu() && interaction.customId === 'payment:method') await handlePaymentButton(interaction);
-    else if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket-close-reason:')) {
-      await handleTicketCloseReasonModal(interaction);
-    }
     else if (interaction.isModalSubmit() && interaction.customId.startsWith('dmsorder:form:')) {
       await handleDmsOrderFormSubmit(interaction);
-    }
-    else if (interaction.isModalSubmit() && interaction.customId.startsWith('vouch:form:')) {
-      await handleVouchFormSubmit(interaction);
-    }
-    else if (interaction.isModalSubmit() && [
-      'ticket:order-form',
-      'ticket:report-form',
-      'ticket:others-form',
-    ].includes(interaction.customId)) {
-      await handleTicketModal(interaction);
     }
   } catch (error) {
     console.error('Interaction failed:', error);
@@ -2414,7 +1232,10 @@ client.on('error', (error) => console.error('Client error:', error));
 client.on('messageCreate', async (message) => {
   wrapMessageResponses(message);
   const messageCommand = !message.author.bot && message.guild
-    ? parseTicketMessageCommand(message.content)
+    ? (() => {
+        const match = message.content.match(/^,([^\s]+)(?:\s+(.*))?$/);
+        return match ? { name: match[1].toLowerCase(), args: match[2]?.trim().split(/\s+/).filter(Boolean) ?? [] } : null;
+      })()
     : null;
   try {
     if (message.guild && !message.author.bot) {
@@ -2428,15 +1249,6 @@ client.on('messageCreate', async (message) => {
       return;
     }
     if (messageCommand?.name === 'payment') {
-      const ownerId = ticketOwnerId(message.channel);
-      if (!ownerId) {
-        await message.reply('`,payment` can only be used inside an active ticket.');
-        return;
-      }
-      if (ownerId !== message.author.id) {
-        await message.reply('Only the ticket creator can use `,payment` in this ticket.');
-        return;
-      }
       await sendV2(message.channel, {
         components: [paymentReminderContainer(message.guild.iconURL())],
         allowedMentions: { parse: [] },
@@ -2462,14 +1274,6 @@ client.on('messageCreate', async (message) => {
       if (deleteError) {
         console.error(`Could not delete calc command message ${message.id}:`, deleteError);
         await sendV2(message.channel, 'I solved the calculation, but could not delete your command. Please check that I have the Manage Messages permission.');
-      }
-      return;
-    }
-    if (messageCommand?.name === 'ticketsetup') {
-      if (!message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
-        await message.reply('Only server administrators can post the ticket panel.');
-      } else {
-        await postTicketPanel(message.channel);
       }
       return;
     }
@@ -2538,65 +1342,6 @@ client.on('messageCreate', async (message) => {
       }
       store.setSettings(message.guild.id, { voidedRoleId: role.id });
       await message.reply(`${role} will be granted to members marked as voided.`);
-      return;
-    }
-    const ticketCategoryShortcuts = {
-      ordercategory: ['ticketOrderCategoryId', 'order'],
-      reportcategory: ['ticketReportCategoryId', 'report'],
-      othercategory: ['ticketOthersCategoryId', 'other'],
-    };
-    if (messageCommand?.name === 'setupticketcategory'
-      || messageCommand?.name === 'set_ticket_transcript'
-      || ticketCategoryShortcuts[messageCommand?.name]) {
-      if (!message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
-        await message.reply('Only server administrators can configure ticket channels.');
-        return;
-      }
-      if (messageCommand.args.length !== 1) {
-        const shortcutLabels = {
-          ordercategory: 'ordercategory',
-          reportcategory: 'reportcategory',
-          othercategory: 'othercategory',
-        };
-        const usage = ticketCategoryShortcuts[messageCommand.name]
-          ? `Usage: \`,${shortcutLabels[messageCommand.name]} <category_id>\``
-          : messageCommand.name === 'setupticketcategory'
-            ? 'Usage: `,setupticketcategory <category id>`'
-            : 'Usage: `,set ticket_transcript <channel id>`';
-        await message.reply(usage);
-        return;
-      }
-
-      let channel;
-      try {
-        channel = await fetchGuildChannelById(message.guild, messageCommand.args[0]);
-      } catch (error) {
-        await message.reply(error.message);
-        return;
-      }
-      if (messageCommand.name === 'setupticketcategory') {
-        if (channel.type !== ChannelType.GuildCategory) {
-          await message.reply('That ID is not a category in this server.');
-          return;
-        }
-        store.setSettings(message.guild.id, { ticketCategoryId: channel.id });
-        await message.reply(`New ticket channels will be created in **${channel.name}**.`);
-      } else if (ticketCategoryShortcuts[messageCommand.name]) {
-        if (channel.type !== ChannelType.GuildCategory) {
-          await message.reply('That ID is not a category in this server.');
-          return;
-        }
-        const [settingKey, label] = ticketCategoryShortcuts[messageCommand.name];
-        store.setSettings(message.guild.id, { [settingKey]: channel.id });
-        await message.reply(`New ${label} tickets will be created in **${channel.name}**.`);
-      } else {
-        if (!channel.isTextBased() || typeof channel.send !== 'function') {
-          await message.reply('That ID is not a sendable text channel in this server.');
-          return;
-        }
-        store.setSettings(message.guild.id, { ticketTranscriptChannelId: channel.id });
-        await message.reply(`Closed ticket transcripts will be posted in ${channel}.`);
-      }
       return;
     }
     await refreshStickyMessage(message);
